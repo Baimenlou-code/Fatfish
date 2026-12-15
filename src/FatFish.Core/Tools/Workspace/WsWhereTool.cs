@@ -30,6 +30,9 @@ public sealed class WsWhereTool : ITool
 
     public bool HasSideEffects => false;
 
+    /// <summary>同批可并发执行（只读 + 线程安全 + 无顺序依赖）。</summary>
+    public bool ParallelSafe => true;
+
     public ValueTask<ToolResult> ExecuteAsync(ToolContext context, JsonElement args, CancellationToken ct)
     {
         // 没有会话（宿主未托管可切换根）时，退化成「报当前守卫的根」——

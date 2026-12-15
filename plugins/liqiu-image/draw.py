@@ -22,7 +22,7 @@
 【配置从哪来】
   .env（由主程序读进环境变量，子进程继承）：
     LIQIU_API_KEY        必填
-    LIQIU_BASE_URL       默认 https://onliqiu.com/v1
+    LIQIU_BASE_URL       默认 https://your-relay.example/v1
     LIQIU_IMAGE_MODEL    默认 gpt-image-2 default（注意名字里真的有空格）
     LIQIU_IMAGE_SIZE     默认 auto
     LIQIU_IMAGE_QUALITY  默认 auto
@@ -39,7 +39,7 @@ import time
 import urllib.error
 import urllib.request
 
-DEFAULT_BASE = "https://onliqiu.com/v1"
+DEFAULT_BASE = "https://your-relay.example/v1"
 DEFAULT_MODEL = "gpt-image-2 default"
 API_TIMEOUT = 290          # 比清单里的 300 秒略短：留出解码/写盘的时间
 DOWNLOAD_TIMEOUT = 120
@@ -88,7 +88,7 @@ def hint_for_status(code):
     if code == 403:
         return "没有权限：这个 key 可能没有开放生图接口。"
     if code == 404:
-        return "地址不对。LIQIU_BASE_URL 一般写 https://onliqiu.com/v1（不要写到 /images/generations）。"
+        return "地址不对。LIQIU_BASE_URL 一般写 https://your-relay.example/v1（不要写到 /images/generations）。"
     if code == 429:
         return "被限速或额度用完了。等一会儿再试，或去后台确认额度。"
     if code == 400:

@@ -303,6 +303,48 @@ public class DeepSeekClientTests
     }
 
     [Fact]
+    public async Task Request_ReasoningEffort_IsSentWhenConfigured()
+    {
+        var handler = new StubHandler(
+            """
+            data: {"choices":[{"index":0,"delta":{"content":"x"}}]}
+
+            data: [DONE]
+
+            """);
+
+        var opts = new LlmOptions
+        {
+            ApiKey = "test-key",
+            BaseUrl = "https://example.invalid",
+            Model = "test-model",
+            ReasoningEffort = "max",
+        };
+
+        var client = new DeepSeekClient(opts, new HttpClient(handler));
+        await client.CompleteAsync(new[] { ChatMessage.User("hi") }, tools: null);
+
+        Assert.Contains("\"reasoning_effort\":\"max\"", handler.RequestBodies[0]);
+    }
+
+    [Fact]
+    public async Task Request_NoReasoningEffort_OmitsField()
+    {
+        var handler = new StubHandler(
+            """
+            data: {"choices":[{"index":0,"delta":{"content":"x"}}]}
+
+            data: [DONE]
+
+            """);
+
+        var client = new DeepSeekClient(Options(), new HttpClient(handler));
+        await client.CompleteAsync(new[] { ChatMessage.User("hi") }, tools: null);
+
+        Assert.DoesNotContain("reasoning_effort", handler.RequestBodies[0]);
+    }
+
+    [Fact]
     public async Task Request_EmptyMessages_Throws()
     {
         var client = Client("data: [DONE]\n\n");

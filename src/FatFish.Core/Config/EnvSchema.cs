@@ -207,6 +207,20 @@ public static class EnvSchema
         },
         new EnvField
         {
+            Key = "FATFISH_REASONING_EFFORT",
+            Label = "思考强度",
+            Group = GroupLlm,
+            Kind = EnvFieldKind.Choice,
+            Default = "high",
+            Choices = ["high", "low", "max", "none"],
+            Advanced = true,
+            Placeholder = "留空＝服务端默认（high）",
+            Help = "DeepSeek 的 reasoning_effort：low / high / max 调思考强度，none 关闭思考模式" +
+                   "（更快更省，长程任务容易出错）。留空＝不发这个字段，服务端默认 high。",
+            Warning = "思考模式下 temperature 不生效（官方：传了不报错也不起作用）。",
+        },
+        new EnvField
+        {
             Key = "FATFISH_TIMEOUT",
             Label = "单轮超时（秒）",
             Group = GroupLlm,
@@ -420,7 +434,7 @@ public static class EnvSchema
             Label = "生图 API Key",
             Group = GroupImage,
             Kind = EnvFieldKind.Secret,
-            Placeholder = "填入 onliqiu 的 key",
+            Placeholder = "填入生图服务商的 key",
             Help = "image_generate 插件用它调 /v1/images/generations。不填插件会直接报「未配置 key」。",
             Warning = "这张图和聊天用的是两个账号：生图的费用不体现在 DeepSeek 余额里。",
         },
@@ -430,8 +444,8 @@ public static class EnvSchema
             Label = "生图接口地址",
             Group = GroupImage,
             Kind = EnvFieldKind.Url,
-            Default = "https://onliqiu.com/v1",
-            Placeholder = "https://onliqiu.com/v1",
+            Default = "https://your-relay.example/v1",
+            Placeholder = "https://your-relay.example/v1",
             Help = "写到最后一段 /v1 即可，插件会自己拼 /images/generations。",
         },
         new EnvField

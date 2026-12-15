@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="需要你的确认 — 肥鱼"
-        Height="470" Width="620"
+        Height="560" Width="620"
         MinHeight="360" MinWidth="460"
         WindowStartupLocation="CenterOwner"
         ResizeMode="CanResizeWithGrip"
@@ -43,6 +43,7 @@
         <!-- ===== 正文 ===== -->
         <Grid Grid.Row="1" Margin="10">
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
@@ -86,8 +87,31 @@
                 </Grid>
             </Border>
 
+            <!-- 审查员意见（双人核验 AI 的裁决，2026-12-15）—— 没有意见时显示「未经审查员复核」 -->
+            <Border Grid.Row="1" x:Name="ReviewPanel"
+                    Background="{DynamicResource SurfaceWhite}"
+                    BorderBrush="{DynamicResource Line}"
+                    BorderThickness="1"
+                    Padding="10,8"
+                    Margin="0,0,0,8">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="审查员意见（双人核验 AI）" FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource FgMuted}" Margin="0,0,0,4"
+                               ToolTip="第二位 AI 审查员对这批动作的裁决。它先看，你后看 —— 能到这里说明它没有找出问题，但它也可能看漏，最终判断权在你。" />
+                    <ScrollViewer Grid.Row="1" MaxHeight="120" VerticalScrollBarVisibility="Auto">
+                        <TextBlock x:Name="ReviewText" FontSize="11.5"
+                                   Foreground="{DynamicResource FgPrimary}"
+                                   TextWrapping="Wrap" />
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+
             <!-- 参数：保留可滚动的等宽视图，路径和长字符串不会被截断 -->
-            <Border Grid.Row="1"
+            <Border Grid.Row="2"
                     Background="{DynamicResource SurfaceWhite}"
                     BorderBrush="{DynamicResource Line}"
                     BorderThickness="1">

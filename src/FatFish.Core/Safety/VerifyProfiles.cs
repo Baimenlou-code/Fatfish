@@ -90,6 +90,8 @@ public static class VerifyProfiles
             => VerifyDomain.FileWrite,
 
         "ws_run_cmd" or "ws_run_python" or "ws_bg_cmd" or "ws_bg_python" or "ws_bg_kill"
+            or "cua_mouse" or "cua_keyboard" or "cua_focus"
+            or "cua_screenshot" or "cua_windows" or "cua_snapshot"
             => VerifyDomain.Exec,
 
         "web_search" or "web_fetch" or "net_balance"

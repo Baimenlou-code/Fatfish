@@ -84,6 +84,7 @@ public sealed class ConfigPresetStore
         "FATFISH_MODEL",
         "FATFISH_TEMPERATURE",
         "FATFISH_MAX_TOKENS",
+        "FATFISH_REASONING_EFFORT",
         "FATFISH_TIMEOUT",
         "VERIFIER_API_KEY",
         "VERIFIER_BASE_URL",

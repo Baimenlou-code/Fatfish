@@ -41,6 +41,9 @@ public sealed class NetBalanceTool : ITool
 
     public bool HasSideEffects => false;
 
+    /// <summary>同批可并发执行：只读 + 线程安全（BalanceService 用 lock(CacheGate) 缓存快照；台账 Summarize 只读）。</summary>
+    public bool ParallelSafe => true;
+
     public async ValueTask<ToolResult> ExecuteAsync(
         ToolContext context, JsonElement args, CancellationToken ct)
     {

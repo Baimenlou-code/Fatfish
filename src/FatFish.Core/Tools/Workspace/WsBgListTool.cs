@@ -36,6 +36,9 @@ public sealed class WsBgListTool : ITool
 
     public bool HasSideEffects => false;
 
+    /// <summary>同批可并发执行：只读内存里的任务表（BackgroundJobManager 全部走 lock(_gate)）。</summary>
+    public bool ParallelSafe => true;
+
     public ValueTask<ToolResult> ExecuteAsync(
         ToolContext context, JsonElement args, CancellationToken ct)
     {

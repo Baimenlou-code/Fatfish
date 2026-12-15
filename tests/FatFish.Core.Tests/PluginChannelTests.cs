@@ -27,12 +27,12 @@ public class PluginChannelTests
     [Fact]
     public void Parse_KeyWithBase_SplitsIntoKeyAndBase()
     {
-        var set = PluginKeySet.Parse("sk-aaa@https://onliqiu.com/v1, xai-bbb@https://api.x.ai/v1/", "TEST");
+        var set = PluginKeySet.Parse("sk-aaa@https://your-relay.example/v1, xai-bbb@https://api.x.ai/v1/", "TEST");
 
         Assert.Equal(2, set.Keys.Count);
 
         Assert.Equal("sk-aaa", set.Keys[0].Value);
-        Assert.Equal("https://onliqiu.com/v1", set.Keys[0].Base);
+        Assert.Equal("https://your-relay.example/v1", set.Keys[0].Base);
 
         // 结尾的斜杠要吃掉，否则拼 URL 时会出现 //images/generations
         Assert.Equal("xai-bbb", set.Keys[1].Value);
@@ -145,7 +145,7 @@ public class PluginChannelTests
             SelectedModels = new Dictionary<string, string> { ["generate"] = "grok-imagine-image-2.0@3" },
         };
 
-        var keys = Keys("sk-relay@https://onliqiu.com/v1, sk-two@https://onliqiu.com/v1, xai-official@https://api.x.ai/v1");
+        var keys = Keys("sk-relay@https://your-relay.example/v1, sk-two@https://your-relay.example/v1, xai-official@https://api.x.ai/v1");
 
         var map = PluginModelSlots.BuildEnvOverrides(spec, settings, "image_generate", keys);
 
@@ -168,13 +168,13 @@ public class PluginChannelTests
             ModelKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["gpt-image-2"] = 1 },
         };
 
-        var keys = Keys("sk-first@https://onliqiu.com/v1, sk-second@https://onliqiu.com/v1");
+        var keys = Keys("sk-first@https://your-relay.example/v1, sk-second@https://your-relay.example/v1");
 
         var map = PluginModelSlots.BuildEnvOverrides(spec, settings, "image_generate", keys);
 
         Assert.Equal("gpt-image-2", map["LIQIU_IMAGE_MODEL"]);
         Assert.Equal("sk-first", map["LIQIU_API_KEY"]);
-        Assert.Equal("https://onliqiu.com/v1", map["LIQIU_BASE_URL"]);
+        Assert.Equal("https://your-relay.example/v1", map["LIQIU_BASE_URL"]);
     }
 
     [Fact]
@@ -243,7 +243,7 @@ public class PluginChannelTests
     [Fact]
     public void ModelOption_ToString_DistinguishesChannels()
     {
-        var relay = new PluginModelOption { Model = "m", KeyIndex = 2, Base = "https://onliqiu.com/v1" };
+        var relay = new PluginModelOption { Model = "m", KeyIndex = 2, Base = "https://your-relay.example/v1" };
         var official = new PluginModelOption { Model = "m", KeyIndex = 3, Base = "https://api.x.ai/v1" };
 
         // 两个同名模型在下拉里必须是两个不同的字符串，否则用户没法选

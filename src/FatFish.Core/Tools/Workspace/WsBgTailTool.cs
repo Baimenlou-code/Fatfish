@@ -46,6 +46,9 @@ public sealed class WsBgTailTool : ITool
 
     public bool HasSideEffects => false;
 
+    /// <summary>同批可并发执行：只读内存里那块缓冲区（BackgroundJobManager.Tail 在 lock(_gate) 内取快照）。</summary>
+    public bool ParallelSafe => true;
+
     public ValueTask<ToolResult> ExecuteAsync(
         ToolContext context, JsonElement args, CancellationToken ct)
     {

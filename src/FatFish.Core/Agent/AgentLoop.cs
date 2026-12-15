@@ -202,6 +202,15 @@ public sealed class AgentLoop
     /// <summary>本次会话内是否已「一键放行」。</summary>
     private bool _autoApprovedForSession;
 
+    /// <summary>
+    /// 最近一次被审查员打回的核验结果（含送审提示词全文 <see cref="VerifyOutcome.PromptText"/>）。
+    /// 「报送上次审批人」（ws_verify_resubmit）就是从这里取「上次送审全文 + 它自己的反馈」。
+    /// </summary>
+    private VerifyOutcome? _lastRejected;
+
+    /// <summary>本轮的送审是否用上了「报送上次审批人」标记（决定 ws_verify_resubmit 的返回文案）。</summary>
+    private bool _resubmitAccepted;
+
     /// <summary>累计用量（整个进程生命周期）。</summary>
     private long _totalPromptTokens;
     private long _totalCompletionTokens;
@@ -336,6 +345,12 @@ public sealed class AgentLoop
 
         var message = ChatMessage.User(text);
 
+        // ★ 先补平历史再插 user：上一轮可能停在「assistant(tool_calls) 已入库、tool 结果没回填」
+        //   的半截状态（用户按停止 / 送审或报批抛异常 / 一批里第 2 个动作崩了）。
+        //   一旦在那种状态后又插进一条 user，tool_calls 就再也不可能紧跟自己的 tool 消息了,
+        //   之后每次请求都会被服务端 400 顶回来。详见 ToolCallRepair 的注释。
+        ToolCallRepair.Repair(_history);
+
         _history.Add(message);
         Traced?.Invoke(new AgentTraceEntry { Message = message });
         TrimHistory();
@@ -360,6 +375,9 @@ public sealed class AgentLoop
         if (string.IsNullOrWhiteSpace(userInput))
             return new AgentRunResult { FinalText = string.Empty, StopReason = "empty_input" };
 
+        // 同上：用户「按停止之后无论说什么都报 400」的入口就是这个。
+        ToolCallRepair.Repair(_history);
+
         var userMessage = ChatMessage.User(userInput);
         _history.Add(userMessage);
         Traced?.Invoke(new AgentTraceEntry { Message = userMessage });
@@ -369,6 +387,11 @@ public sealed class AgentLoop
         // （作用域是「一次输入」而不是「整个会话」—— 否则聊到第 20 轮时，
         //   模型连改个错别字都会撞上限，用户只会觉得审查员在故意刁难。）
         _verify?.BeginTurn();
+
+        // 新的一轮用户输入：「上次驳回」的记忆作废 —— ws_verify_resubmit 只在
+        // 「同一轮里被退回后再报送」有意义，跨用户输入报送属于没想清楚要报什么。
+        _lastRejected = null;
+        _resubmitAccepted = false;
 
         // 记下用户原声。宿主可以不记普通输入（这里兜住了），
         // 但它必须记下那些「不经过模型」的本地命令（/ws cd、/verify on 之类）。
@@ -403,6 +426,11 @@ public sealed class AgentLoop
             observer.OnRoundBegin(round);
 
             lastText.Clear();
+
+            // 每轮发请求前再自检一次：一轮里若「第 1 个工具执行完、第 2 个抛异常」，
+            // 历史同样会停在半截状态，而那种情况根本走不到 RunAsync 的开头。
+            // 幂等且只做一次线性扫描，代价可以忽略。
+            ToolCallRepair.Repair(_history);
 
             LlmTurn turn;
             try
@@ -512,6 +540,10 @@ public sealed class AgentLoop
 
             if (batch is { Result.Decision: VerifyDecision.SentBack })
             {
+                // ★ 「报送上次审批人」的记忆来源：把这次被驳回的结果存下来
+                //   （Outcome 里带着送审提示词全文 PromptText 与它自己的裁决）。
+                _lastRejected = batch.Result.Outcome;
+
                 // 打回：本批动作一个都不执行，把审查意见回填给执行者，让它下一轮改方案。
                 var picked = batch.Picked.Select(p => p.Index).ToHashSet();
 
@@ -542,9 +574,72 @@ public sealed class AgentLoop
             if (batch is not null && batch.Result.Note.Length > 0)
                 observer.OnStatus(batch.Result.Note);
 
+            // 核验放行 → 上次的驳回记忆完成使命。
+            if (batch is { Result.Decision: VerifyDecision.Proceed })
+                _lastRejected = null;
+
+            // ------------------------------------------------------------------
+            // 并联审批（2026-12-15）：同一批里需要人工确认的动作，审批请求**一起发出**，
+            // 界面上一口气弹出全部（非模态）审批窗，用户按任意顺序处理；
+            // 而不是「执行一个、弹一个」。
+            // 各条裁决按原顺序回收，执行仍逐条串行（工具会改工作台状态，不能乱序）。
+            // ------------------------------------------------------------------
+            // ★ 审批窗附带审查员意见（2026-12-15）：把这一批的核验裁决（approve + 理由/风险/替代方案）
+            //   随 ApprovalRequest 一起交给观察者，审批窗里直接显示 —— 用户点头之前先看到 AI 审查员怎么说。
+            //   batch == null（核验未启用 / 本批没有需送审的动作）时传 null，窗口会如实写「未经审查员复核」。
+            var reviewerOpinion = batch is null ? null : DescribeReviewerOpinion(batch.Result);
+
+            var approvals = await RequestApprovalsAsync(turn.ToolCalls, observer, ct, reviewerOpinion).ConfigureAwait(false);
+
             // 逐个执行工具
-            foreach (var call in turn.ToolCalls)
+            //
+            // ★ 工具并发执行（2026-12-15）：
+            //   · 声明了 ParallelSafe 的只读工具（ws_read / ws_list / ws_search / ws_where / ws_view_image、
+            //     web_search / web_fetch / net_balance、ws_bg_list / ws_bg_tail、ws_plugin_list / ws_plugin_info、
+            //     ws_site_list、cua_windows，以及清单里写了 parallelSafe:true 的只读插件工具）
+            //     在同一批里**同时执行**；
+            //   · 其余工具（写、执行命令、插件…）仍按原顺序**串行**，并且会先等前面的并发组跑完
+            //     —— 保证同一批里的「先读后写」不被乱序；
+            //   · 观察者回调（OnToolCallStarted / Finished）仍只在主循环线程上调用，
+            //     tool 消息也仍按 tool_calls 的原始顺序进 history（协议要求）。
+            var parallel = new List<(int Index, ToolCall Call, Task<ToolResult> Task)>();
+
+            void RecordTool(ToolCall call, string payload, bool ok, long elapsedMs,
+                IReadOnlyList<ChatImage>? images)
             {
+                var msg = ChatMessage.ToolResult(call.Id, payload, images);
+                _history.Add(msg);
+                Traced?.Invoke(new AgentTraceEntry
+                {
+                    Message = msg,
+                    ToolName = call.Name,
+                    ToolOk = ok,
+                    ElapsedMs = elapsedMs,
+                });
+            }
+
+            async Task FlushParallelAsync()
+            {
+                if (parallel.Count == 0)
+                    return;
+
+                var group = parallel.OrderBy(p => p.Index).ToList();
+                parallel.Clear();
+
+                foreach (var p in group)
+                {
+                    var r = await p.Task.ConfigureAwait(false);
+
+                    observer.OnToolCallFinished(p.Call.Name, r);
+                    RecordTool(p.Call, SerializeForModel(r), r.Ok, r.ElapsedMs, r.Images);
+                }
+            }
+
+            for (var idx = 0; idx < turn.ToolCalls.Count; idx++)
+            {
+                var call = turn.ToolCalls[idx];
+                var approved = approvals[idx];
+
                 ct.ThrowIfCancellationRequested();
 
                 toolCallCount++;
@@ -552,44 +647,69 @@ public sealed class AgentLoop
 
                 observer.OnToolCallStarted(call.Name, args);
 
-                var approved = await EnsureApprovedAsync(call, args, observer, ct).ConfigureAwait(false);
-
-                string payload;
-                bool toolOk;
-                long toolElapsedMs = 0;
-
                 if (!approved)
                 {
-                    payload = SerializeForModel(ToolResult.Failure(
-                        "用户拒绝执行此操作。请勿重复尝试，改为说明你的计划并等待用户指示。"));
-
                     // 用户拒绝 ≠ 工具失败：耗时记 0，落盘时能一眼区分
                     // 「它跑了但失败了」和「它压根没被允许跑」。
-                    toolOk = false;
+                    await FlushParallelAsync().ConfigureAwait(false);
+
                     _context.Log?.Invoke($"[拒绝] {call.Name}");
-                }
-                else
-                {
-                    var result = await _tools
-                        .InvokeAsync(call.Name, _context, args, ct)
-                        .ConfigureAwait(false);
 
-                    observer.OnToolCallFinished(call.Name, result);
-                    payload = SerializeForModel(result);
-                    toolOk = result.Ok;
-                    toolElapsedMs = result.ElapsedMs;
+                    RecordTool(call, SerializeForModel(ToolResult.Failure(
+                        "用户拒绝执行此操作。请勿重复尝试，改为说明你的计划并等待用户指示。")),
+                        ok: false, elapsedMs: 0, images: null);
+                    continue;
                 }
 
-                var toolMessage = ChatMessage.ToolResult(call.Id, payload);
-                _history.Add(toolMessage);
-                Traced?.Invoke(new AgentTraceEntry
+                if (call.Name == Tools.Workspace.WsVerifyResubmitTool.ToolName)
                 {
-                    Message = toolMessage,
-                    ToolName = call.Name,
-                    ToolOk = toolOk,
-                    ElapsedMs = toolElapsedMs,
-                });
+                    // ★ 「选择报送上次审批人」的标记工具：真正的效果在本轮 VerifyBatchAsync
+                    //   拼送审材料时已经生效（附了上次送审全文与审查员当时的反馈）。
+                    //   这里只按「有没有可报送的上次驳回」如实返回。
+                    await FlushParallelAsync().ConfigureAwait(false);
+
+                    var marker = _resubmitAccepted
+                        ? ToolResult.Success(new
+                            {
+                                resubmit_to_last_reviewer = true,
+                                note = "本批已报送给上一次驳回的审查员：附上次送审全文、它自己的反馈、本次送审内容。",
+                            })
+                        : ToolResult.Failure(
+                            "没有可报送的上次驳回记录：本工具只在审查员打回之后的下一批里生效；" +
+                            "本次仍按常规流程送审。");
+
+                    observer.OnToolCallFinished(call.Name, marker);
+                    RecordTool(call, SerializeForModel(marker), marker.Ok, marker.ElapsedMs, null);
+                    continue;
+                }
+
+                if (CanRunInParallel(call.Name))
+                {
+                    var toolName = call.Name;
+                    var toolArgs = args;
+
+                    parallel.Add((idx, call,
+                        Task.Run(() => _tools.InvokeAsync(toolName, _context, toolArgs, ct).AsTask(), ct)));
+
+                    continue;
+                }
+
+                // 写 / 执行 / 插件工具：先把前面的并发组落完，再按原顺序串行执行
+                await FlushParallelAsync().ConfigureAwait(false);
+
+                var result = await _tools.InvokeAsync(call.Name, _context, args, ct).ConfigureAwait(false);
+
+                observer.OnToolCallFinished(call.Name, result);
+
+                // ★ 原生视觉（2026-12-15）：工具若带了图片（ws_view_image），
+                //   挂到这条 tool 消息的 content 块数组里 —— 模型直接看原图，不经转述。
+                RecordTool(call, SerializeForModel(result), result.Ok, result.ElapsedMs, result.Images);
             }
+
+            await FlushParallelAsync().ConfigureAwait(false);
+
+            // ★ 历史里最多留最近 10 张原图：更早的折叠成文字占位（详见 CollapseOldImages）。
+            CollapseOldImages();
 
             TrimHistory();
         }
@@ -644,6 +764,8 @@ public sealed class AgentLoop
         IAgentObserver observer,
         CancellationToken ct)
     {
+        _resubmitAccepted = false;
+
         if (_verify is not { IsEnabled: true })
             return null;
 
@@ -652,6 +774,12 @@ public sealed class AgentLoop
         for (var i = 0; i < turn.ToolCalls.Count; i++)
         {
             var call = turn.ToolCalls[i];
+
+            // ★ 「报送上次审批人」的标记工具（ws_verify_resubmit）不是待核验的动作：
+            //   它改的只是「这次送审附不附上次的材料」（在本方法后段处理），
+            //   不送审、也不该出现在动作清单里让审查员对着一个标记评风险。
+            if (call.Name == Tools.Workspace.WsVerifyResubmitTool.ToolName)
+                continue;
 
             // ★ 直接问工具自己「你有没有副作用」，而不是查一张手写名单。
             //   Python 版的 SIDE_EFFECT_TOOLS 是一张手写集合，它**漏掉了后来新增的**
@@ -669,8 +797,33 @@ public sealed class AgentLoop
         if (picks.Count == 0)
             return null;
 
+        // ★ 「报送上次审批人」（2026-12-15）：本批若带 ws_verify_resubmit，且存在
+        //   上一次被驳回的送审，就把**上次送审全文 + 审查员自己的反馈**一并附上，
+        //   仍然报给同一位审查员，让它核对「上次的要求是否已满足」。
+        //   没有上次驳回记录时不生效（工具本身会返回失败，见执行段）。
+        var resubmitCall = turn.ToolCalls
+            .FirstOrDefault(c => c.Name == Tools.Workspace.WsVerifyResubmitTool.ToolName);
+
+        var resubmit = resubmitCall is not null && _lastRejected is not null;
+        _resubmitAccepted = resubmit;
+
+        var resubmitNote = string.Empty;
+
+        if (resubmit)
+        {
+            var noteArgs = resubmitCall!.ParseArguments();
+
+            if (noteArgs.ValueKind == JsonValueKind.Object
+                && noteArgs.TryGetProperty("note", out var noteValue)
+                && noteValue.ValueKind == JsonValueKind.String)
+            {
+                resubmitNote = noteValue.GetString() ?? string.Empty;
+            }
+        }
+
         observer.OnStatus(
-            $"🧿 双人核验中：{picks.Count} 个动作（审查员 {_verify.Options.Endpoint.Model}）…");
+            $"🧿 双人核验中：{picks.Count} 个动作（审查员 {_verify.Options.Endpoint.Model}" +
+            (resubmit ? "，报送上次审批人" : string.Empty) + "）…");
 
         // ★ 按业务分域（2026-11-05）：决定这一批**送哪些材料**、以及给审查员**哪一套判据**。
         //   原来每一批都送同一套素材（含几千字的近期上下文），不管这批是要删文件还是搜资料 ——
@@ -708,6 +861,12 @@ public sealed class AgentLoop
                 profile.Instruction
                 + VerifyProfiles.CoverageNote(turn.ToolCalls, _context)
                 + _policy.DescribeBypass()),
+
+            // 「报送上次审批人」：上一次送审全文、审查员当时的反馈、这次改了什么。
+            // 只有模型显式用了 ws_verify_resubmit 才有值（否则空串，提示词里整段不出现）。
+            PriorSubmission = resubmit ? _lastRejected!.PromptText : string.Empty,
+            PriorVerdict = resubmit ? _lastRejected!.ToFeedback() : string.Empty,
+            ResubmitNote = resubmit ? resubmitNote : string.Empty,
         };
 
         var result = await _verify.ReviewAsync(request, ct).ConfigureAwait(false);
@@ -791,64 +950,151 @@ public sealed class AgentLoop
     // 审批
     // ------------------------------------------------------------------
 
-    private async ValueTask<bool> EnsureApprovedAsync(
-        ToolCall call,
-        JsonElement args,
-        IAgentObserver observer,
-        CancellationToken ct)
+    /// <summary>
+    /// 这个工具能否与同批其他「并行安全」的工具**同时**执行（工具并发执行，2026-12-15）。
+    /// 只有工具自己声明 <see cref="ITool.ParallelSafe"/>、且确实只读无副作用的才算；
+    /// 默认串行（保守）—— 写 / 执行 / 插件工具都不在此列。
+    /// </summary>
+    private bool CanRunInParallel(string toolName)
+        => _tools.Find(toolName) is { IsReadOnly: true, HasSideEffects: false, ParallelSafe: true };
+
+    /// <summary>
+    /// 审批窗里展示的「审查员意见」文本（2026-12-15）。
+    /// 把这一批的核验裁决压成几行：结论 + 理由 + 风险 + 替代方案。
+    /// 核验跳过（Skipped）时也如实写「本批无需送审」；服务异常则带上异常提示。
+    /// </summary>
+    internal static string DescribeReviewerOpinion(VerifyBatchResult result)
     {
-        var argMap = ToArgMap(args);
-        var verdict = _policy.NeedsApproval(call.Name, argMap);
+        ArgumentNullException.ThrowIfNull(result);
 
-        if (!verdict.Need)
-            return true;
+        var outcome = result.Outcome;
+        var v = outcome.Verdict;
 
-        // 已经一键放行，且本动作不属于「永不放行」名单
-        if (_autoApprovedForSession && !_policy.NeverAutoApproves(call.Name, argMap))
+        var sb = new StringBuilder();
+
+        sb.Append("审查员：").Append(v.Value).Append('（').Append(v.Label).Append('）');
+
+        if (outcome.Skipped)
+            sb.Append(" · 本批无需送审");
+        else if (outcome.Failed)
+            sb.Append(" · ⚠ 核验服务异常（按 ").Append(v.Approved ? "fail-open 放行" : "fail-closed 拦截").Append("）");
+
+        if (v.Reason.Trim().Length > 0)
+            sb.Append('\n').Append("理由：").Append(v.Reason.Trim());
+
+        if (v.Risks.Count > 0)
+            sb.Append('\n').Append("识别到的风险：").Append(string.Join("；", v.Risks));
+
+        if (v.Alternatives.Count > 0)
+            sb.Append('\n').Append("替代方案：").Append(string.Join("；", v.Alternatives));
+
+        if (outcome.ElapsedSeconds > 0)
+            sb.Append("\n（审查耗时 ")
+              .Append(outcome.ElapsedSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
+              .Append(" 秒）");
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 并联审批（2026-12-15）：先对整批做「要不要人工确认」的判定，
+    /// 需要确认的**一次性全部发出审批请求**（界面上一口气弹出全部非模态审批窗），
+    /// 返回与 <paramref name="calls"/> 等长的 bool[]（true = 允许执行）。
+    /// </summary>
+    /// <remarks>
+    /// ★ 判定逻辑（走哪一档 / 是否一键放行 / 理由文案）与旧的逐条版本逐字一致 ——
+    ///   变的只是「等结果」的姿势：原来一条条 await，现在是 Task.WhenAll。
+    ///   CLI 与同步桩观察者的 RequestApprovalAsync 本身就是同步阻塞的，
+    ///   所以并联只对异步观察者（GUI）真正生效；单条待审批时与原行为完全一致。
+    /// ★ 裁决按**原顺序**回收；后续执行走 RunAsync 里的「工具并发执行」：
+    ///   只有声明 ParallelSafe 的只读工具并发，其余仍串行。
+    /// </remarks>
+    private async Task<bool[]> RequestApprovalsAsync(
+        IReadOnlyList<ToolCall> calls,
+        IAgentObserver observer,
+        CancellationToken ct,
+        string? reviewerOpinion = null)
+    {
+        var results = new bool[calls.Count];
+        var pending = new List<(int Index, ApprovalRequest Request)>();
+
+        for (var i = 0; i < calls.Count; i++)
         {
-            _context.Log?.Invoke($"[自动放行] {call.Name}（本会话已一键放行）");
-            return true;
-        }
+            var call = calls[i];
+            var argMap = ToArgMap(call.ParseArguments());
+            var verdict = _policy.NeedsApproval(call.Name, argMap);
 
-        var allowsOneKey = !_policy.NeverAutoApproves(call.Name, argMap);
-
-        var reason = string.IsNullOrEmpty(verdict.Reason)
-            ? "该操作会修改工作台内容"
-            : verdict.Reason;
-
-        // 敏感路径给出更具体的原因
-        var path = argMap.TryGetValue("path", out var p) && p.ValueKind == JsonValueKind.String
-            ? p.GetString()
-            : null;
-
-        if (!string.IsNullOrEmpty(path))
-        {
-            var sens = _policy.DescribeSensitivity(path);
-            if (!string.IsNullOrEmpty(sens))
+            if (!verdict.Need)
             {
-                reason = sens;
-                allowsOneKey = false; // 敏感文件永不允许一键放行
+                results[i] = true;
+                continue;
             }
+
+            // 已经一键放行，且本动作不属于「永不放行」名单
+            if (_autoApprovedForSession && !_policy.NeverAutoApproves(call.Name, argMap))
+            {
+                _context.Log?.Invoke($"[自动放行] {call.Name}（本会话已一键放行）");
+                results[i] = true;
+                continue;
+            }
+
+            var allowsOneKey = !_policy.NeverAutoApproves(call.Name, argMap);
+
+            var reason = string.IsNullOrEmpty(verdict.Reason)
+                ? "该操作会修改工作台内容"
+                : verdict.Reason;
+
+            // 敏感路径给出更具体的原因
+            var path = argMap.TryGetValue("path", out var p) && p.ValueKind == JsonValueKind.String
+                ? p.GetString()
+                : null;
+
+            if (!string.IsNullOrEmpty(path))
+            {
+                var sens = _policy.DescribeSensitivity(path);
+                if (!string.IsNullOrEmpty(sens))
+                {
+                    reason = sens;
+                    allowsOneKey = false; // 敏感文件永不允许一键放行
+                }
+            }
+
+            // ★ 档位 4：敏感文件不弹审批窗，改问口令。
+            //   Kind 由策略层给出（ApprovalVerdict.Password），UI 据此决定用哪个对话框 ——
+            //   判「要不要口令」的规则只在 ApprovalPolicy 一处，界面不自己推断。
+            if (verdict.Kind == ApprovalKind.Password)
+                allowsOneKey = false;
+
+            pending.Add((i, new ApprovalRequest(call.Name, argMap, reason, allowsOneKey, verdict.Kind, reviewerOpinion)));
         }
 
-        // ★ 档位 4：敏感文件不弹审批窗，改问口令。
-        //   Kind 由策略层给出（ApprovalVerdict.Password），UI 据此决定用哪个对话框 ——
-        //   判「要不要口令」的规则只在 ApprovalPolicy 一处，界面不自己推断。
-        if (verdict.Kind == ApprovalKind.Password)
-            allowsOneKey = false;
+        if (pending.Count == 0)
+            return results;
 
-        var request = new ApprovalRequest(call.Name, argMap, reason, allowsOneKey, verdict.Kind);
-
-        observer.OnStatus($"等待确认：{call.Name}");
-
-        var ok = await observer.RequestApprovalAsync(request, ct).ConfigureAwait(false);
-
-        if (ok && allowsOneKey)
+        if (pending.Count == 1)
         {
-            // 用户选择的是「放行这一次」；一键放行由 UI 显式调用 SetAutoApprovedForSession
+            observer.OnStatus($"等待确认：{pending[0].Request.Tool}");
+
+            results[pending[0].Index] =
+                await observer.RequestApprovalAsync(pending[0].Request, ct).ConfigureAwait(false);
+
+            return results;
         }
 
-        return ok;
+        // ---- 并联：所有审批请求一起发出，等全部有结果 ----
+        observer.OnStatus($"等待确认：{pending.Count} 个动作（并联审批，审批窗已全部弹出）");
+
+        var tasks = new List<Task<bool>>(pending.Count);
+
+        foreach (var item in pending)
+            tasks.Add(observer.RequestApprovalAsync(item.Request, ct).AsTask());
+
+        var decided = await Task.WhenAll(tasks).ConfigureAwait(false);
+
+        for (var k = 0; k < pending.Count; k++)
+            results[pending[k].Index] = decided[k];
+
+        return results;
     }
 
     private static Dictionary<string, JsonElement> ToArgMap(JsonElement args)
@@ -959,6 +1205,102 @@ public sealed class AgentLoop
     private static bool IsOmittedNotice(ChatMessage m)
         => m.Content is { Length: > 0 } text
            && text.StartsWith(OmittedNoticePrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// 历史里最多保留多少张**原图**（更早的折叠成文字占位）。2026-12-15 定：10 张。
+    /// </summary>
+    internal const int MaxImagesInHistory = 10;
+
+    /// <summary>
+    /// 旧图折叠占位的**识别标记**（用来数历史里已经有过几条折叠提示、接编号）。
+    /// 占位形如：<c>【历史图片已折叠#1：shot01.png｜需再看请再调用 ws_view_image】</c>；
+    /// 从 #2 起极简：<c>图#2-再看请再调</c>（来源路径在同条消息的 JSON data.path 里，不重复写）。
+    /// </summary>
+    internal const string CollapsedImageNoteMarker = "再看请再调";
+
+    /// <summary>
+    /// 把历史里「超出最近 <see cref="MaxImagesInHistory"/> 张」的图片块折叠成文字占位。
+    /// </summary>
+    /// <remarks>
+    /// ★ 为什么必须折叠：Chat Completions 无状态 —— history 里每张图**每轮请求都要重发**
+    ///   （≤1024 token/张 + base64 体积；看 10 张 = 每轮多 ~10K token）。
+    ///   折叠后只留一句带来源名（<see cref="ChatImage.Name"/>，如相对路径）的短提示，
+    ///   模型想再看就再调一次 ws_view_image（重新计一次费，只当它是刚看的）。
+    /// ★ 提示语要短：占位本身也进上下文，每条都写长说明等于用垃圾 token 换垃圾 token。
+    ///   所以只有 #1 带一次操作说明与来源名（「需再看请再调用 ws_view_image」），#2 起极简成「图#N-再看请再调」；
+    ///   # 编号接着历史里已经有的折叠条数往下排。
+    /// ★ 判定按「最新优先」：从后往前数，前 10 张保留；一条消息里如果图多到只能保留一部分，
+    ///   保留它靠后的几张（更新的），前面的折叠。
+    /// ★ 只做一次：折叠后图片从 Images 里移除了，下次再扫不会重复加提示。
+    /// </remarks>
+    private void CollapseOldImages()
+    {
+        // 历史里已有的折叠提示条数（按出现次数数 —— 同一条消息可能被折叠过两次；
+        // 提示被 TrimHistory 裁掉后编号会重排，无妨）
+        var noteNo = 0;
+
+        foreach (var m in _history)
+        {
+            if (m.Content is not { Length: > 0 } c)
+                continue;
+
+            for (var k = c.IndexOf(CollapsedImageNoteMarker, StringComparison.Ordinal);
+                 k >= 0;
+                 k = c.IndexOf(CollapsedImageNoteMarker, k + CollapsedImageNoteMarker.Length, StringComparison.Ordinal))
+            {
+                noteNo++;
+            }
+        }
+
+        var kept = 0;
+        var collapsed = 0;
+
+        for (var i = _history.Count - 1; i >= 0; i--)
+        {
+            var m = _history[i];
+
+            if (m.Images is not { Count: > 0 } imgs)
+                continue;
+
+            var keepCount = Math.Clamp(MaxImagesInHistory - kept, 0, imgs.Count);
+            var dropCount = imgs.Count - keepCount;
+
+            kept += keepCount;
+
+            if (dropCount == 0)
+                continue;
+
+            var droppedNames = string.Join("、",
+                imgs.Take(dropCount).Select(img => string.IsNullOrWhiteSpace(img.Name) ? "图片" : img.Name));
+
+            noteNo++;
+
+            // #1 带一次操作说明与来源名；#2 起极简：图#N-再看请再调
+            //（来源路径在同条消息的 JSON data.path 里已经有了，不重复写）
+            var noteText = noteNo == 1
+                ? $"【历史图片已折叠#1：{droppedNames}｜需再看请再调用 ws_view_image】"
+                : $"图#{noteNo}-再看请再调";
+
+            // ★ 折叠后同条消息里的自述也要改掉：「attached:true」/「notice：图片已附在本结果里……
+            //   直接看即可」说的是图还在，与折叠事实自相矛盾 —— 后续轮次的模型会误以为还能看见。
+            //   （ToolJson 用 UnsafeRelaxedJsonEscaping，中文是原样存的，可以直接 Replace。）
+            var content = (m.Content ?? string.Empty)
+                .Replace("\"attached\":true", "\"attached\":false")
+                .Replace("图片已附在本结果里", "图片已折叠")
+                .Replace("：直接看即可。", "。");
+
+            _history[i] = m with
+            {
+                Images = keepCount > 0 ? imgs.Skip(dropCount).ToList() : null,
+                Content = content + "\n" + noteText,
+            };
+
+            collapsed += dropCount;
+        }
+
+        if (collapsed > 0)
+            _context.Log?.Invoke($"[历史图片] 折叠 {collapsed} 张旧图（原图保留最近 {MaxImagesInHistory} 张）");
+    }
 
     /// <summary>
     /// 按 token 预算裁剪历史。

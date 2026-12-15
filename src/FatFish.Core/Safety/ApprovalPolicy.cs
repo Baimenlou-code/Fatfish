@@ -164,6 +164,11 @@ public sealed class ApprovalPolicy
     public HashSet<string> HighRiskTools { get; init; } = new(StringComparer.Ordinal)
     {
         "ws_run_python", "ws_run_cmd", "ws_bg_python", "ws_bg_cmd",
+
+        // Computer Use（2026-12-15）：鼠标 / 键盘 / 置前窗口 操作用户真实桌面 ——
+        // 与 ws_run_cmd 同档（读免批下仍要人点头，永不给一键放行）。
+        // cua_screenshot / cua_windows / cua_snapshot 是只读的，所以不在这张表里。
+        "cua_mouse", "cua_keyboard", "cua_focus",
     };
 
     /// <summary>禁止「一键放行」的工具 —— 必须由用户亲手确认。</summary>
@@ -171,6 +176,9 @@ public sealed class ApprovalPolicy
     {
         "ws_bg_python", "ws_run_python", "ws_run_cmd",
         "ws_delete", "ws_bg_cmd", "ws_bg_kill",
+
+        // Computer Use：点一下 / 打几个字 / 抢前台 就作用在用户真实桌面上，必须亲手点。
+        "cua_mouse", "cua_keyboard", "cua_focus",
     };
 
     /// <summary>

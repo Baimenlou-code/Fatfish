@@ -56,6 +56,10 @@ public partial class MainWindow
     private string? _selectedJob;            // 选中的 job id；null/"" = 主循环
     private string _talkStamp = "";          // 「job + 文件大小」：没变就不重新渲染
 
+    // ★ 2026-12-15：常驻存在感 —— jobId → 上一次看到的状态。
+    //   用于发现「刚从在跑 → 终止」的跳变并往聊天里播报（第一次扫描只建基线，不播报旧账）。
+    private readonly Dictionary<string, string> _subLastStatus = new(StringComparer.Ordinal);
+
     // ---------- 「过程」页的真控制台（2026-11-13） ----------
     // 移植自 Python 版 conlog.py：conhost 窗口嵌进面板，写入只改字符格子。
     // 起不来就退回 SubTraceBox（可见性在 RenderTraceText 里切）。
@@ -79,6 +83,7 @@ public partial class MainWindow
         public string AnswerFile = "";
         public string TalkFile = "";
         public int Pid;
+        public string Error = "";      // failed 时的 error 字段（完成播报里显示）
     }
 
     private static bool IsRunning(string status)
@@ -131,12 +136,12 @@ public partial class MainWindow
             {
                 if (SubagentPanel.Visibility == Visibility.Visible)
                     RefreshSubList(force: false);
+                else
+                    RefreshSubPresence();      // ★ 2026-12-15：面板关着也盯着 —— 徽标 + 完成播报（存在感）
 
                 // 查看器开着时刷新当前 job：文件没变就什么都不做
                 if (SubagentViewer.Visibility == Visibility.Visible && _selectedJob is { Length: > 0 })
                     RenderJob(_selectedJob, force: false);
-
-                MaybeStopSubTimer();
             };
         }
 
@@ -145,15 +150,10 @@ public partial class MainWindow
 
     private void MaybeStopSubTimer()
     {
-        if (_subTimer is null)
-            return;
-
-        // 列表和查看器都不在，就别再每秒读盘了
-        if (SubagentPanel.Visibility != Visibility.Visible &&
-            SubagentViewer.Visibility != Visibility.Visible)
-        {
-            _subTimer.Stop();
-        }
+        // ★ 2026-12-15：不再停表。子代理要有存在感 —— 即使面板关着，
+        //   常驻的 1 秒定时器也要刷新顶栏徽标（在跑几个），并在 job 结束那一刻往聊天里播报。
+        //   方法保留（调用点不动）：以后若想改成按需停表，只改这里。
+        _ = _subTimer;
     }
 
     // ------------------------------------------------------------------
@@ -301,7 +301,88 @@ public partial class MainWindow
         SubagentBadge.Foreground = running > 0 ? ResBrush("IconBlue") : ResBrush("FgMuted");
 
         SubagentHint.Text = jobs.Count == 0 ? "" : $"{running} 在跑 / {jobs.Count} 个";
+
+        // 2026-12-15：谁能从「在跑」变成终态，就在聊天里播报一行（第一次扫描只建基线）
+        AnnounceFinishedSubJobs(jobs);
     }
+
+    /// <summary>
+    /// 常驻存在感扫描（2026-12-15）：面板没开时也每秒钟看一眼 subagent_jobs。
+    /// 只做两件事：更新顶栏徽标（在跑几个）+ 触发完成播报（见 <see cref="AnnounceFinishedSubJobs"/>）。
+    /// 读的都是几十字节到几 KB 的 <c>&lt;job&gt;.json</c>，一秒一次无压力。
+    /// </summary>
+    private void RefreshSubPresence()
+    {
+        if (string.IsNullOrWhiteSpace(_guard?.Root))
+            return;
+
+        var folder = SubFolder;
+        var fresh = new List<SubJob>();
+
+        if (Directory.Exists(folder))
+        {
+            foreach (var file in Directory.EnumerateFiles(folder, "*.json"))
+            {
+                if (file.EndsWith(".ledger.json", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var job = TryReadJob(file);
+
+                if (job is not null)
+                    fresh.Add(job);
+            }
+        }
+
+        UpdateSubBadge(fresh);
+    }
+
+    /// <summary>
+    /// 子代理完成播报（2026-12-15）。<paramref name="jobs"/> 来自每秒的磁盘扫描；
+    /// 第一次扫描（<see cref="_subLastStatus"/> 还是空的）只记基线、不播报旧账；
+    /// 之后某个 job 从 starting/running 变成 done / failed / stopped 时，
+    /// 往聊天区追加一条 system 消息：谁、结果怎样、成品在哪。
+    /// </summary>
+    private void AnnounceFinishedSubJobs(List<SubJob> jobs)
+    {
+        var firstScan = _subLastStatus.Count == 0;
+
+        foreach (var job in jobs)
+        {
+            if (string.IsNullOrEmpty(job.Id))
+                continue;
+
+            _subLastStatus.TryGetValue(job.Id, out var prev);
+
+            if (!firstScan && prev is not null && IsRunning(prev) && !IsRunning(job.Status))
+            {
+                var label = string.IsNullOrWhiteSpace(job.Label) ? job.Id : job.Label;
+                var where = string.IsNullOrWhiteSpace(job.AnswerFile) ? string.Empty : "｜成品：" + job.AnswerFile;
+
+                var detail = job.Status switch
+                {
+                    "done" => $"{job.Step}/{job.MaxSteps} 步 · {job.Tokens:N0} token",
+                    "failed" => string.IsNullOrWhiteSpace(job.Error) ? "失败" : "失败：" + job.Error,
+                    "stopped" => $"被叫停（第 {job.Step} 步）",
+                    _ => job.Status,
+                };
+
+                var icon = job.Status switch { "done" => "📦", "stopped" => "⏸", "failed" => "⚠", _ => "•" };
+
+                AppendMessage("system", $"{icon} 子代理「{label}」{StatusWord(job.Status)}（{detail}）{where}");
+            }
+
+            if (!string.IsNullOrEmpty(job.Status))
+                _subLastStatus[job.Id] = job.Status;
+        }
+    }
+
+    private static string StatusWord(string status) => status switch
+    {
+        "done" => "完成",
+        "failed" => "失败",
+        "stopped" => "已叫停",
+        _ => status,
+    };
 
     private static SubJob? TryReadJob(string file)
     {
@@ -345,6 +426,7 @@ public partial class MainWindow
                 Updated = Str("updated_at"),
                 AnswerFile = Str("answer_file"),
                 TalkFile = Str("talk_file"),
+                Error = Str("error"),
             };
         }
         catch (Exception)
@@ -527,6 +609,19 @@ public partial class MainWindow
                             trace.AppendLine($"工具：{name}");
                             trace.AppendLine("参数：" + Clip(args, 600));
                             trace.AppendLine("结果：" + Clip(result, 800));
+                            break;
+                        }
+
+                        case "extend":
+                        {
+                            // 主控追加预算（subagent_extend，2026-12-15）—— worker 写进 talk.jsonl 的 kind=extend
+                            string Num(string name)
+                                => root.TryGetProperty(name, out var nv) && nv.ValueKind == JsonValueKind.Number
+                                    ? nv.GetRawText()
+                                    : "0";
+
+                            talk.AppendLine($"【主控追加预算】+{Num("steps")} 步 / +{Num("tokens")} token / +{Num("seconds")} 秒");
+                            trace.AppendLine($"[第 {step} 步] 主控追加预算：+{Num("steps")} 步 / +{Num("tokens")} token / +{Num("seconds")} 秒");
                             break;
                         }
 

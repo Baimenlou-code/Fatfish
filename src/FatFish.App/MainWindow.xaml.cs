@@ -23,6 +23,7 @@ using FatFish.Core.Plugins;
 using FatFish.Core.Safety;
 using FatFish.Core.Session;
 using FatFish.Core.Tools;
+using FatFish.Core.Tools.Desktop;
 using FatFish.Core.Tools.Web;
 using FatFish.Core.Tools.Workspace;
 
@@ -334,6 +335,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged, IAgentObserver
 
         InputBox.Focus();
 
+        // 子代理常驻监视（2026-12-15）：面板关着也让顶栏徽标实时更新、结束时在聊天里播报。
+        EnsureSubTimer();
+
         // 余额异步刷新：它要发两次 HTTP 请求，绝不能挡在启动路径上。
         _ = RefreshBalanceAsync();
 
@@ -595,6 +599,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged, IAgentObserver
             new WsPluginListTool(),
             new WsPluginInfoTool(),
             new WsPluginReloadTool(),
+            new WsVerifyResubmitTool(),
+            new WsViewImageTool(),
+
+            // Computer Use（2026-12-15）：截屏（原生视觉）/ 鼠标 / 键盘
+            new CuaScreenshotTool(),
+            new CuaMouseTool(),
+            new CuaKeyboardTool(),
+
+            // Computer Use 二期（2026-12-15）：窗口列表 / 置前 / UIA 控件树（ref 点击）
+            new CuaWindowsTool(),
+            new CuaFocusTool(),
+            new CuaSnapshotTool(),
         };
 
         var pluginDirs = new List<PluginDirectory>
@@ -732,6 +748,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged, IAgentObserver
             + "｜核验：" + (_verifyOptions.IsEnabled ? _verifyOptions.Mode.ToString() : "关")
             + "｜工作台：" + _guard.Root;
         Log("模型 " + options.Model + "｜配置 " + (envPath ?? "（未找到 .env）"));
+
+        // 环境检查：.NET SDK 到底在哪。
+        // 这条只对「要构建/改代码」的人有用，但正因为大多数人（包括 AI）会先试 PATH 里那个
+        // 只有运行时的 dotnet，才值得每次启动写一行 —— 排查时不必再去翻 build.cmd 的注释。
+        // 实测耗时约 80ms（子进程 + 3 秒超时兜底），不会拖慢启动。
+        var envProbe = DotnetProbe.Inspect();
+        Log(envProbe.Summary);
+
+        // ★ 同时落盘到 logs/env-check.log：日志面板只在内存里，程序一关就没了。
+        AppendEnvCheckLog(envProbe.Summary);
         return true;
     }
 
@@ -979,6 +1005,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged, IAgentObserver
     /// <summary>还挂着的审批窗（非模态，并行工具调用时可能不止一个）。</summary>
     private readonly List<ApprovalWindow> _approvals = new();
 
+    /// <summary>
+    /// 还挂着的审批单 → （它允许一键放行吗, 按允许了结它）。
+    /// 用于「一键放行」时把同一批并联弹出、还挂着的其余审批窗一并按允许处理并关掉。
+    /// 不允许一键放行的（敏感文件 / 口令闸 / 高风险命令，AllowsOneKey=false）
+    /// 不在此列，仍要逐个确认 —— 与 ApprovalPolicy.NeverAutoApproves 同一条线。
+    /// </summary>
+    private readonly Dictionary<ApprovalWindow, (bool AllowsOneKey, Action Approve)> _pendingApprovals = new();
+
     private void ShowApprovalDialog(UiEvent.ApprovalRequested e)
     {
         try
@@ -998,10 +1032,32 @@ public partial class MainWindow : Window, INotifyPropertyChanged, IAgentObserver
 
                 settled = true;
                 _approvals.Remove(dlg);
+                _pendingApprovals.Remove(dlg);
                 e.Decision.TrySetResult(new ApprovalDecision(approved, allowForSession));
 
                 if (dlg.IsVisible)
                     dlg.Close();
+
+                // ★ 一键放行（勾了「本次会话内不再询问」并点了允许）：
+                //   同一批**并联弹出、还挂在屏幕上**的其余审批窗一并按允许处理并关掉 ——
+                //   用户说的「一键」就该立刻兑现：不该让眼前这几张还杵着要人逐个点。
+                //   只顺带批准允许一键放行的（AllowsOneKey）：敏感文件 / 口令闸 /
+                //   高风险命令仍必须逐个确认，与 ApprovalPolicy.NeverAutoApproves 一致。
+                if (approved && allowForSession)
+                {
+                    var rest = _approvals
+                        .Where(w => _pendingApprovals.TryGetValue(w, out var p) && p.AllowsOneKey)
+                        .ToList();
+
+                    foreach (var other in rest)
+                    {
+                        if (_pendingApprovals.TryGetValue(other, out var pending))
+                            pending.Approve();
+                    }
+
+                    if (rest.Count > 0)
+                        Log($"[审批] 一键放行：同批还有 {rest.Count} 个待确认的审批窗，已一并按允许处理");
+                }
             }
 
             dlg.Decided += (approved, allowForSession) => Settle(approved, allowForSession);
@@ -1018,6 +1074,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged, IAgentObserver
             }
 
             _approvals.Add(dlg);
+
+            // 一键放行时「顺带批准其余挂着审批窗」用的登记（能否被顺带批准看 AllowsOneKey）
+            _pendingApprovals[dlg] = (e.Request.AllowsOneKey, () => Settle(true, false));
+
             dlg.Show();
             dlg.Activate();
         }

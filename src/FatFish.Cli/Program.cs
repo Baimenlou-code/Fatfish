@@ -8,6 +8,7 @@ using FatFish.Core.Plugins;
 using FatFish.Core.Safety;
 using FatFish.Core.Session;
 using FatFish.Core.Tools;
+using FatFish.Core.Tools.Desktop;
 using FatFish.Core.Tools.Web;
 using FatFish.Core.Tools.Workspace;
 
@@ -142,6 +143,18 @@ public static class Program
             new WsPluginListTool(),
             new WsPluginInfoTool(),
             new WsPluginReloadTool(),
+            new WsVerifyResubmitTool(),
+            new WsViewImageTool(),
+
+            // Computer Use（2026-12-15）：截屏（原生视觉）/ 鼠标 / 键盘
+            new CuaScreenshotTool(),
+            new CuaMouseTool(),
+            new CuaKeyboardTool(),
+
+            // Computer Use 二期（2026-12-15）：窗口列表 / 置前 / UIA 控件树（ref 点击）
+            new CuaWindowsTool(),
+            new CuaFocusTool(),
+            new CuaSnapshotTool(),
         };
 
         var pluginDirs = new List<PluginDirectory>
@@ -894,6 +907,21 @@ public static class Program
             Console.ForegroundColor = ConsoleColor.Yellow;
             Console.WriteLine($"  ⚠ 需要确认：{request.Tool}");
             Console.WriteLine($"    原因：{request.Reason}");
+
+            // 审查员意见（2026-12-15）：核验裁决随审批请求一起来；没送审就如实说没有。
+            if (!string.IsNullOrWhiteSpace(request.ReviewerOpinion))
+            {
+                Console.ForegroundColor = ConsoleColor.DarkCyan;
+                foreach (var line in request.ReviewerOpinion.Replace("\r", "").Split('\n'))
+                    Console.WriteLine("    " + line);
+                Console.ForegroundColor = ConsoleColor.Yellow;
+            }
+            else
+            {
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.WriteLine("    （未经 AI 审查员复核：双人核验未启用，或本批无需送审）");
+                Console.ForegroundColor = ConsoleColor.Yellow;
+            }
 
             foreach (var (k, v) in request.Args)
             {

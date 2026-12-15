@@ -42,6 +42,13 @@ public sealed class LlmOptions
 
     public int MaxTokens { get; init; } = 131072;
 
+    /// <summary>
+    /// 思考强度（DeepSeek API 的 <c>reasoning_effort</c>，V4.1-Flash-1214 起支持 none/low/high/max）。
+    /// <c>null</c> = 不发这个字段（服务端默认 high，思考开启）；<c>none</c> = 关闭思考模式。
+    /// 官方还认别名 minimal→low、medium/xhigh→high、ultra→max，此处统一归一。
+    /// </summary>
+    public string? ReasoningEffort { get; init; }
+
     /// <summary>单轮对话的总超时（秒）。流式输出期间按「收到数据的间隔」重置。</summary>
     public int TimeoutSeconds { get; init; } = 300;
 
@@ -118,13 +125,37 @@ public sealed class LlmOptions
             MaxTokens = FirstInt(131072, "FATFISH_MAX_TOKENS", "MAX_REPLY_TOKENS", "DEEPSEEK_MAX_TOKENS"),
 
             TimeoutSeconds = FirstInt(300, "FATFISH_TIMEOUT", "DEEPSEEK_TIMEOUT"),
+
+            ReasoningEffort = NormalizeEffort(
+                First("FATFISH_REASONING_EFFORT", "DEEPSEEK_REASONING_EFFORT")),
         };
     }
 
     /// <summary>日志用：绝不含 API key 本体，但会写明它来自哪个键。</summary>
     public string Describe()
         => $"model={Model} base={BaseUrl} max_tokens={MaxTokens} temp={Temperature} " +
-           $"timeout={TimeoutSeconds}s key={ApiKeySource}(***{Tail(ApiKey)})";
+           $"timeout={TimeoutSeconds}s effort={ReasoningEffort ?? "(default)"} " +
+           $"key={ApiKeySource}(***{Tail(ApiKey)})";
+
+    /// <summary>
+    /// 归一 <c>reasoning_effort</c>：官方值 none / low / high / max，另认别名
+    /// minimal→low、medium/xhigh→high、ultra→max。认不出来的值返回 null
+    /// （不发这个字段、退回服务端默认 high）—— 一个拼错的 effort 让整轮请求 400 更糟。
+    /// </summary>
+    private static string? NormalizeEffort(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "none" => "none",
+            "low" or "minimal" => "low",
+            "high" or "medium" or "xhigh" => "high",
+            "max" or "ultra" => "max",
+            _ => null,
+        };
+    }
 
     private static string Tail(string s) => s.Length <= 4 ? "****" : s[^4..];
 

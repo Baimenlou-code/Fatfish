@@ -158,6 +158,12 @@ public sealed record PluginToolSpec
 
     public bool HasSideEffects => !IsReadOnly;
 
+    /// <summary>
+    /// 是否声明「同一批里可以和其他并行安全工具同时执行」（2026-12-15，并联化二期）。
+    /// 清单里写 <c>"parallelSafe": true</c> 且本工具最终是只读时才会为 true；默认 false（保守）。
+    /// </summary>
+    public bool ParallelSafe { get; init; }
+
     public string RiskLabel => EffectiveRisk switch
     {
         PluginRiskTier.Low => "低（只读）",

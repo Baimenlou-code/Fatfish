@@ -191,6 +191,13 @@
                                    FontSize="15" Foreground="{DynamicResource IconGray}" />
                     </Button>
 
+                    <Button Style="{StaticResource ToolButton}"
+                            ToolTip="用量账单&#x0A;蓝色「面积图」：拉 DeepSeek 官方导出账单，按天 × 按 key 画柱状图 + 明细表。&#x0A;数据是平台账单口径（不是本地估算），能直接看到「主循环」和「审核」各花了多少。&#x0A;首次打开需要一次控制台登录态，窗口里点「从浏览器读取」自动取。"
+                            Click="OnOpenUsage">
+                        <TextBlock Text="&#xE9D2;" FontFamily="{StaticResource IconFont}"
+                                   FontSize="15" Foreground="{DynamicResource IconBlue}" />
+                    </Button>
+
                     <Rectangle Style="{StaticResource ToolSep}" />
 
                     <Button Style="{StaticResource ToolButton}"

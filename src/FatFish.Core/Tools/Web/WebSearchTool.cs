@@ -46,6 +46,9 @@ public sealed class WebSearchTool : ITool
 
     public bool HasSideEffects => false;
 
+    /// <summary>同批可并发执行：只读 + 线程安全（NetService 的 TokenBucket / UsageLedger 都加锁，HttpClient 线程安全）。</summary>
+    public bool ParallelSafe => true;
+
     public async ValueTask<ToolResult> ExecuteAsync(
         ToolContext context, JsonElement args, CancellationToken ct)
     {

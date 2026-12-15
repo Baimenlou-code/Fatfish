@@ -141,4 +141,66 @@ public class ChatMessageTests
 
         Assert.True(big > small * 10);
     }
+
+    // ==================================================================
+    // 原生看图：图片内容块（2026-12-15）
+    // ==================================================================
+
+    [Fact]
+    public void User_WithImage_SerializesContentBlocks()
+    {
+        var img = new ChatImage("image/png", "QUJD", "low");
+
+        var node = ChatMessage.User("看看这个", new[] { img }).ToJson();
+
+        var content = node["content"]!.AsArray();
+        Assert.Equal(2, content.Count);
+
+        Assert.Equal("text", content[0]!["type"]!.GetValue<string>());
+        Assert.Equal("看看这个", content[0]!["text"]!.GetValue<string>());
+
+        Assert.Equal("image_url", content[1]!["type"]!.GetValue<string>());
+        Assert.Equal("data:image/png;base64,QUJD", content[1]!["image_url"]!["url"]!.GetValue<string>());
+        Assert.Equal("low", content[1]!["image_url"]!["detail"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ToolResult_WithImage_SerializesContentBlocks()
+    {
+        var img = new ChatImage("image/jpeg", "AAAA");
+
+        var node = ChatMessage.ToolResult("call_1", """{"ok":true}""", new[] { img }).ToJson();
+
+        Assert.Equal("tool", node["role"]!.GetValue<string>());
+        Assert.Equal("call_1", node["tool_call_id"]!.GetValue<string>());
+
+        var content = node["content"]!.AsArray();
+        Assert.Equal(2, content.Count);
+
+        Assert.Equal("text", content[0]!["type"]!.GetValue<string>());
+        Assert.Equal("""{"ok":true}""", content[0]!["text"]!.GetValue<string>());
+
+        Assert.Equal("image_url", content[1]!["type"]!.GetValue<string>());
+        Assert.Equal("data:image/jpeg;base64,AAAA", content[1]!["image_url"]!["url"]!.GetValue<string>());
+        Assert.Equal("auto", content[1]!["image_url"]!["detail"]!.GetValue<string>());   // 默认 auto
+    }
+
+    [Fact]
+    public void NoImage_ContentStaysPlainString()
+    {
+        // 老路径不能变：没有图片时 content 仍是字符串，不是数组
+        var node = ChatMessage.User("hi").ToJson();
+
+        Assert.Equal(JsonValueKind.String, node["content"]!.GetValueKind());
+        Assert.Equal("hi", node["content"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void EstimateTokens_CountsImageAsAboutOneKiloToken()
+    {
+        var plain = ChatMessage.User("hi").EstimateTokens();
+        var withImage = ChatMessage.User("hi", new[] { new ChatImage("image/png", "QUJD") }).EstimateTokens();
+
+        Assert.True(withImage - plain >= 1000, $"图片应当按约 1024 token 计入（实际 +{withImage - plain}）");
+    }
 }

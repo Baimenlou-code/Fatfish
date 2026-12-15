@@ -20,6 +20,12 @@ public sealed record VerifyOutcome
     /// <summary>这一批被送审的动作（回填与展示要用）。</summary>
     public IReadOnlyList<string> ActionNames { get; init; } = Array.Empty<string>();
 
+    /// <summary>
+    /// 这一次送审**实际发给审查员的用户提示词全文**（动作核验那条路才有；答复复核为空）。
+    /// 「报送上次审批人」就是把它原样回放给同一位审查员 —— 它上次看到的是什么，这次还在。
+    /// </summary>
+    public string PromptText { get; init; } = string.Empty;
+
     /// <summary>是否应当拦下这批动作。</summary>
     /// <remarks>
     /// ★ 语义上成立，实现上**不用它做判定** ——
@@ -93,6 +99,12 @@ public sealed record VerifyOutcome
         }
 
         sb.Append("👉 请先补充说明或变更方案，然后重新提交核验；不要原样重试被驳回的动作。\n");
+
+        if (!final)
+        {
+            sb.Append("（想让刚才这位审查员继续复核你的修改：在下一批动作的同一批 tool_calls 里调用一次 " +
+                      "ws_verify_resubmit，可带 note 说明改了什么 —— 它就会同时收到上次送审全文与它自己这次的反馈。）\n");
+        }
 
         if (final)
         {
@@ -187,12 +199,12 @@ public sealed class VerifierService : IDisposable
 
         var names = request.Actions.Select(a => a.Name).ToArray();
 
+        var prompt = VerifierPrompts.BuildActionPrompt(request, _options);
+
         // ---- 测试桩：FATFISH_VERIFY_MOCK=approve|supplement|revise（不联网）----
         //  与 Python 版同一个键名：方便手工验证「回填链路通不通」，且不花一分钱。
         if (TryMock() is { } mock)
-            return mock with { ActionNames = names };
-
-        var prompt = VerifierPrompts.BuildActionPrompt(request, _options);
+            return mock with { ActionNames = names, PromptText = prompt };
 
         var sw = Stopwatch.StartNew();
         try
@@ -206,6 +218,8 @@ public sealed class VerifierService : IDisposable
                 Verdict = verdict,
                 ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2),
                 ActionNames = names,
+                // ★ 「报送上次审批人」要回放的就是这份**实际发出去的**送审提示词全文。
+                PromptText = prompt,
             };
 
             Log($"核验完成 {verdict.Value}({verdict.Severity}) " +

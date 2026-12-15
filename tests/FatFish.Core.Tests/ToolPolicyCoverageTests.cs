@@ -95,7 +95,8 @@ public class ToolPolicyCoverageTests
         //   原写法的本意是「防止工具名拼错 / 乱起名」，而不是「所有工具都必须属于工作台」。
         //   联网工具叫 ws_web_search 会让人误以为它操作工作台里的东西，
         //   所以更准确的约束是「名字必须以所属领域开头」。
-        Assert.All(tools, t => Assert.Matches(@"^(ws|web|net)_[a-z0-9_]+$", t.Name));
+        // ★ 2026-12-15：Computer Use（cua_*：截屏 / 鼠标 / 键盘）同理，加 cua 前缀。
+        Assert.All(tools, t => Assert.Matches(@"^(ws|web|net|cua)_[a-z0-9_]+$", t.Name));
     }
 
     /// <summary>

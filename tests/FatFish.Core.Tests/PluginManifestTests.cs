@@ -1,4 +1,5 @@
 using FatFish.Core.Plugins;
+using FatFish.Core.Tools;
 using Xunit;
 
 namespace FatFish.Core.Tests;
@@ -300,6 +301,83 @@ public sealed class PluginManifestTests : IDisposable
     }
 
     // ------------------------------------------------------------------
+    // 并联化二期（2026-12-15）：parallelSafe —— 清单里的「同批可并发」声明，只对只读工具有效
+
+    [Fact]
+    public void HttpGet_ParallelSafe_IsHonored_WhenReadOnly()
+    {
+        var outcome = Parse(HttpTool(extra: ", \"parallelSafe\": true"));
+
+        Assert.True(outcome.Ok, Messages(outcome));
+
+        var tool = outcome.Manifest!.Tools[0];
+
+        Assert.True(tool.IsReadOnly);
+        Assert.True(tool.ParallelSafe);
+
+        // PluginTool（ITool 适配器）也要把这个标志透出去，否则调度层看不到
+        ITool wrapped = new PluginTool(outcome.Manifest!, tool);
+        Assert.True(wrapped.ParallelSafe);
+    }
+
+    [Fact]
+    public void ParallelSafe_IsFalseByDefault()
+    {
+        var outcome = Parse(HttpTool());
+
+        Assert.True(outcome.Ok, Messages(outcome));
+        Assert.False(outcome.Manifest!.Tools[0].ParallelSafe);
+    }
+
+    [Fact]
+    public void ParallelSafe_OnNonReadOnlyTool_IsIgnoredWithWarning()
+    {
+        // cmd 执行面不能并行（也不是只读）：写了 parallelSafe 也不认，只给一条告警
+        var outcome = Parse(CmdTool(extra: ", \"parallelSafe\": true"));
+
+        Assert.True(outcome.Ok, Messages(outcome));
+
+        var tool = outcome.Manifest!.Tools[0];
+
+        Assert.False(tool.IsReadOnly);
+        Assert.False(tool.ParallelSafe);
+        Assert.Contains("parallelSafe", Messages(outcome));
+    }
+
+    [Fact]
+    public void ParallelSafe_OnHttpPost_IsIgnored()
+    {
+        // 非只读的 HTTP（POST）同样不认 —— 即使写了 parallelSafe: true
+        var json = """
+        {
+          "id": "demo",
+          "name": "演示",
+          "tools": [
+            {
+              "name": "demo_post",
+              "description": "写点什么",
+              "parameters": { "type": "object", "properties": { "q": { "type": "string" } } },
+              "parallelSafe": true,
+              "run": {
+                "type": "http",
+                "method": "POST",
+                "url": "https://api.example.com/x",
+                "hosts": ["api.example.com"]
+              }
+            }
+          ]
+        }
+        """;
+
+        var outcome = Parse(json);
+
+        Assert.True(outcome.Ok, Messages(outcome));
+        var tool = outcome.Manifest!.Tools[0];
+        Assert.False(tool.IsReadOnly);
+        Assert.False(tool.ParallelSafe);
+        Assert.Contains("parallelSafe", Messages(outcome));
+    }
+
     // http 白名单
     // ------------------------------------------------------------------
 

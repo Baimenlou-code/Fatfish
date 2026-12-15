@@ -2086,3 +2086,60 @@ zip entries = 287
 重编后复测：标题变成 **`肥鱼 FatFish 2.1.1`**，仍是 exit 0。
 
 
+
+---
+
+## 二十四、11-22 ~ 12-15 —— 主线回灌（同步自开发树）
+
+> 11-21 之后代码继续在开发树里长，发布仓库停在 v2.1.1。
+> 2026-12-15 把这一段的改动整批回灌：`src/`、`tests/` 同步，发布脚本、README、
+> CONTRIBUTING、.github、CHANGELOG 以及仓库独有的测试（`ApprovalLevelTests`、
+> `TestEnvironment`）保持原样；回灌时把开发树里缺的测试修正（显式 `Level = ReadFree`、
+> `EnvScope` 假 key、`[CjkFact]`）原样保住。
+
+### 24.1 这一段新长出来的
+
+| 模块 | 内容 |
+|---|---|
+| 平台用量 | `UsageWindow` 用量面板 + `PlatformUsage` / `PlatformUsageArchive` / `UsageFilter` / `HistoryWalk`；`LoginRequiredWindow`、`PlatformTokenSource`、`MainWindow.Usage`、`MainWindow.EnvCheck` |
+| SDK 探测 | `DotnetProbe`：区分「系统目录里只有运行时」与「用户目录里带 SDK 的那份」 |
+| 工具调用修复 | `ToolCallRepair`：修「按停止后继续对话一直 400」的历史悬空 tool_call |
+| 只读工具 | `cua_*`（见下）与 `ws_view_image`；联网 / 后台查看 / 插件查询 / 车间清单 / 截图 / 列窗口 标 `ParallelSafe`，同批并发执行 |
+
+### 24.2 2026-12-15 的一批
+
+- `FATFISH_REASONING_EFFORT` 开关（none / low / high / max）
+- 并联审批：同批多个审批窗一次弹全；「一键放行」联动同批剩余审批
+- `ws_verify_resubmit`：被审查员打回后，下一次提交带上「上次裁决 + 本次说明」送给同一位审查员
+- `ws_view_image`：图片直接进主对话原生视觉；历史只保留最近 10 张原图，更早的折叠成
+  `图#N-再看请再调`（同条消息里 `attached:false`，不再自称「图片已附」）
+- 工具并发执行：只读 + 线程安全的工具同批 `Task.Run` 并行，写/执行仍串行且保持原顺序
+- 卡顿根因修复：右侧「过程」面板每 80ms 把整段 10 万字 `TextBlock` 重排 → 只渲染最近
+  `ProcessViewLimit = 12000` 字
+- 审批窗新增「审查员意见（双人核验 AI）」面板；口令闸栏与 CLI 审批提示同步带上
+- 子代理插件 1.3.0：默认 30 步 / 1800 秒 / 100 万 token；预算触顶会等追加 120 秒；
+  新增 `subagent_extend`（加步数 / token / 秒数，不用重提）
+- **Computer Use**（`Tools/Desktop/`）：`cua_screenshot`（只读，默认长边 1280，返回
+  `origin_x/origin_y/scale` 换算参数）、`cua_mouse`（支持按上次快照的 `ref` 点控件中心）、
+  `cua_keyboard`（`type` Unicode 逐字 / `key` 组合键 / `paste` 剪贴板 + Ctrl+V）、
+  `cua_windows`、`cua_focus`、`cua_snapshot`（UIA3 控件树，每节点带 ref / rect / center）。
+  鼠标 / 键盘 / 置前 为高风险 + 永不给一键放行；截图 / 列窗口 / 快照 只读。
+  DPI 感知（PerMonitorV2 → per-monitor → system 逐级回退），手写 PNG 编码（不引 System.Drawing）
+
+### 24.3 验证
+
+- `build.cmd test`（Debug）：**1156 总 / 1156 通过 / 0 失败**（回灌前开发树有 18 条按旧默认档写的用例，
+  仓库里的 `{ Level = ApprovalLevel.ReadFree }` 修正把它们全部救回；`ApprovalLevelTests` 继续锁
+  「默认值是 Strict」）
+- 与 CI 同口径：`dotnet restore -p:Configuration=Release` → `dotnet build -c Release --no-restore`
+  （**0 错误**，81 条既有 CA 警告）→ `dotnet test -c Release --no-build`：**1156 通过 / 0 失败 / 0 跳过**
+
+### 24.4 脱敏（回灌后复查）
+
+| 项 | 处理 |
+|---|---|
+| 6 个源文件里写死的本机路径 | 改回 `<工作台根>` 中性描述（`EnvFile` / `StartupCheck` / `MainWindow.Plugins` / `MainWindow.xaml.cs` / `PluginSlotService` / `QqLinkService`） |
+| 中转商域名 | 统一换成占位域名 `your-relay.example`（`EnvSchema`、`ModelCatalog`、`plugins/liqiu-image/draw.py` 及对应测试） |
+| `PlatformUsageTests` 里像真实 key 的样值 | 换成全零占位假值（测试只判「长度 ≥ 20 且无空格」） |
+| 复查 | 全库已无本机盘符路径、无真实中转域名、无真实凭据前缀样本、无本机用户名 / 主机名；`Directory.Build.props` 的 `<PathMap>` 仍把发布二进制里的源码路径映射为 `/_/` |
+

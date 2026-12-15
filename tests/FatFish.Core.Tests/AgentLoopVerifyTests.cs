@@ -115,6 +115,9 @@ public class AgentLoopVerifyTests : IDisposable
         public List<ToolResult> Results { get; } = new();
         public int ApprovalRequests { get; private set; }
 
+        /// <summary>收到的 ApprovalRequest 全文（含 ReviewerOpinion）—— 「审批窗附带审查员意见」测试用。</summary>
+        public List<ApprovalRequest> ApprovalRequestList { get; } = new();
+
         public bool ApproveAll { get; set; } = true;
 
         public void OnStatus(string text) => Statuses.Add(text);
@@ -124,6 +127,7 @@ public class AgentLoopVerifyTests : IDisposable
         public ValueTask<bool> RequestApprovalAsync(ApprovalRequest request, CancellationToken ct)
         {
             ApprovalRequests++;
+            ApprovalRequestList.Add(request);
             return ValueTask.FromResult(ApproveAll);
         }
     }
@@ -149,6 +153,7 @@ public class AgentLoopVerifyTests : IDisposable
             new WsReadTool(),
             new WsListTool(),
             new WsWriteTool(),
+            new WsVerifyResubmitTool(),
         });
 
         var handler = new SequenceHandler(script);
@@ -305,6 +310,45 @@ public class AgentLoopVerifyTests : IDisposable
         await loop.RunAsync("写", observer);
 
         Assert.True(File.Exists(TempPath("ok2.txt")));
+    }
+
+    // ==================================================================
+    // 审批窗附带审查员意见（2026-12-15）
+    // ==================================================================
+
+    [Fact]
+    public async Task ApprovalRequest_CarriesReviewerOpinion_WhenVerifyApproved()
+    {
+        var (loop, observer, _, _) = Build(
+            Opts(),
+            (_, _, _) => Task.FromResult("""{"verdict":"approve","reason":"只写一个工作台内的测试文件，可逆"}"""),
+            SseToolCalls(("call_1", "ws_write", """{"path":"opinion.txt","content":"x"}""")),
+            SseText("好了。"));
+
+        await loop.RunAsync("写", observer);
+
+        var req = Assert.Single(observer.ApprovalRequestList);
+
+        Assert.NotNull(req.ReviewerOpinion);
+        Assert.Contains("approve", req.ReviewerOpinion);
+        Assert.Contains("只写一个工作台内的测试文件，可逆", req.ReviewerOpinion);
+    }
+
+    [Fact]
+    public async Task ApprovalRequest_ReviewerOpinionIsNull_WhenVerifyOff()
+    {
+        var (loop, observer, _, _) = Build(
+            Opts(mode: VerifyMode.Off),
+            (_, _, _) => Task.FromResult("""{"verdict":"approve","reason":"不该被调用"}"""),
+            SseToolCalls(("call_1", "ws_write", """{"path":"opinion_off.txt","content":"x"}""")),
+            SseText("好了。"));
+
+        await loop.RunAsync("写", observer);
+
+        var req = Assert.Single(observer.ApprovalRequestList);
+
+        // 没送审就如实留空 → 审批窗显示「未经 AI 审查员复核」，不编造意见
+        Assert.True(string.IsNullOrEmpty(req.ReviewerOpinion));
     }
 
     // ==================================================================
@@ -492,5 +536,102 @@ public class AgentLoopVerifyTests : IDisposable
         var promptText = captured!;
         Assert.Contains("用户真实操作记录", promptText);
         Assert.Contains("用户输入：写吧", promptText);
+    }
+
+    // ==================================================================
+    // 报送上次审批人（ws_verify_resubmit）
+    // ==================================================================
+
+    [Fact]
+    public async Task Resubmit_WithPriorRejection_AttachesPriorPromptVerdictAndNote()
+    {
+        var prompts = new List<string>();
+
+        var (loop, observer, _, _) = Build(
+            Opts(),
+            (_, user, _) =>
+            {
+                prompts.Add(user);
+                return Task.FromResult(prompts.Count == 1
+                    ? "变更\n理由：这个路径不该写\n要求：改成 data.txt"
+                    : "y");
+            },
+            SseToolCalls(("call_1", "ws_write", """{"path":"danger.txt","content":"x"}""")),
+            SseToolCalls(
+                ("call_2", "ws_verify_resubmit", """{"note":"已改成 data.txt"}"""),
+                ("call_3", "ws_write", """{"path":"data.txt","content":"x"}""")),
+            SseText("好了。"));
+
+        await loop.RunAsync("写个文件", observer);
+
+        Assert.Equal(2, prompts.Count);
+
+        // 第一次送审没有「上次材料」
+        Assert.DoesNotContain("上一次送审材料", prompts[0]);
+
+        // 第二次（报送上次审批人）：上次送审全文 + 审查员自己的裁决/要求 + 本次改动说明
+        var second = prompts[1];
+        Assert.Contains("上一次送审材料", second);
+        Assert.Contains("danger.txt", second);       // 上次送审全文里有它
+        Assert.Contains("上一次的裁决与要求", second);
+        Assert.Contains("这个路径不该写", second);     // 它自己上次的理由
+        Assert.Contains("改成 data.txt", second);      // 它自己上次的要求
+        Assert.Contains("已改成 data.txt", second);    // 本次 note
+
+        // 第二次核验通过 → 落地
+        Assert.True(File.Exists(TempPath("data.txt")));
+        Assert.False(File.Exists(TempPath("danger.txt")));
+    }
+
+    [Fact]
+    public async Task Resubmit_WithoutPriorRejection_IsIgnored_AndMarkerReturnsFailure()
+    {
+        var prompts = new List<string>();
+
+        var (loop, observer, _, _) = Build(
+            Opts(),
+            (_, user, _) =>
+            {
+                prompts.Add(user);
+                return Task.FromResult("y");
+            },
+            SseToolCalls(
+                ("call_1", "ws_verify_resubmit", """{"note":"随便试试"}"""),
+                ("call_2", "ws_write", """{"path":"a.txt","content":"x"}""")),
+            SseText("好了。"));
+
+        await loop.RunAsync("写", observer);
+
+        Assert.Single(prompts);
+        Assert.DoesNotContain("上一次送审材料", prompts[0]);
+
+        // 没有上次驳回记录 → 标记工具必须如实报失败，不能假装已报送
+        var markerMsg = loop.History.First(m => m.Role == "tool" && m.ToolCallId == "call_1");
+        Assert.Contains("没有可报送的上次驳回记录", markerMsg.Content);
+    }
+
+    [Fact]
+    public async Task Resubmit_WithoutMarker_DoesNotAttachPriorMaterials()
+    {
+        var prompts = new List<string>();
+
+        var (loop, observer, _, _) = Build(
+            Opts(),
+            (_, user, _) =>
+            {
+                prompts.Add(user);
+                return Task.FromResult(prompts.Count == 1
+                    ? "变更\n理由：不行"
+                    : "y");
+            },
+            SseToolCalls(("call_1", "ws_write", """{"path":"x.txt","content":"1"}""")),
+            // 第二轮没调 ws_verify_resubmit —— 即使有上次驳回记录也不附
+            SseToolCalls(("call_2", "ws_write", """{"path":"x.txt","content":"2"}""")),
+            SseText("好了。"));
+
+        await loop.RunAsync("写", observer);
+
+        Assert.Equal(2, prompts.Count);
+        Assert.DoesNotContain("上一次送审材料", prompts[1]);
     }
 }

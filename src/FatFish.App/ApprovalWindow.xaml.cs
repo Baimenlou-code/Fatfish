@@ -77,6 +77,18 @@ public partial class ApprovalWindow : Window
         ToolText.Text = request.Tool;
         ReasonText.Text = request.Reason;
 
+        // 审查员意见（2026-12-15）：核验裁决随审批请求一起来。
+        // 有意见就原样显示（结论 + 理由 + 风险 + 替代方案）；没有就如实写「未经审查员复核」，不留白骗人。
+        if (string.IsNullOrWhiteSpace(request.ReviewerOpinion))
+        {
+            ReviewText.Text = "（未经 AI 审查员复核：双人核验未启用，或本批动作无需送审）";
+            ReviewText.SetResourceReference(TextBlock.ForegroundProperty, "FgMuted");
+        }
+        else
+        {
+            ReviewText.Text = request.ReviewerOpinion;
+        }
+
         ArgsBox.Text = FormatArgs(request.Args);
 
         if (!request.AllowsOneKey)
@@ -87,7 +99,8 @@ public partial class ApprovalWindow : Window
         }
         else
         {
-            SessionCheck.ToolTip = "勾选后，本次运行期间同类操作不再询问。程序重启后自动失效。";
+            SessionCheck.ToolTip = "勾选后，本次运行期间同类操作不再询问；同一批已弹出的其余审批窗也会一并按允许处理" +
+                                   "（敏感文件等不许一键放行的除外）。程序重启后自动失效。";
         }
 
         // 默认焦点给「拒绝」，避免手快按回车就放行
@@ -175,7 +188,8 @@ public partial class ApprovalWindow : Window
         // ★ 同上：DimGray 写死的话，夜间模式下这段说明就糊在黑底上（#696969 / #2A2A2A）。
         var reason = new TextBlock
         {
-            Text = request.Reason + "\n动作：" + request.Tool,
+            Text = request.Reason + "\n动作：" + request.Tool
+                   + (string.IsNullOrWhiteSpace(request.ReviewerOpinion) ? string.Empty : "\n\n" + request.ReviewerOpinion),
             FontSize = 11,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 6, 0, 0),

@@ -46,6 +46,25 @@ public sealed record ToolCall
 }
 
 /// <summary>
+/// 一张内联图片（base64）。对应 OpenAI 兼容协议的 image_url 内容块：
+/// {"type":"image_url","image_url":{"url":"data:&lt;media&gt;;base64,&lt;b64&gt;"}}。
+/// 2026-12-15 起 deepseek-flash 原生支持（图片可在 user/system/tool 消息里，assistant 不行）。
+/// </summary>
+/// <param name="Name">
+/// 给人/模型看的来源名（如相对路径）。**不发给 API**；只用于旧图折叠后的文字占位
+/// （「（图片 shot.png 已折叠…）」），让模型知道去哪张图重看。
+/// </param>
+public sealed record ChatImage(
+    string MediaType,
+    string Base64,
+    string? Detail = null,
+    string? Name = null)
+{
+    /// <summary>拼 data URL（发请求用）。</summary>
+    public string DataUrl => $"data:{MediaType};base64,{Base64}";
+}
+
+/// <summary>
 /// 一条对话消息。
 ///
 /// 对应 OpenAI 兼容协议的四种角色：
@@ -77,13 +96,24 @@ public sealed record ChatMessage
     /// <summary>role=tool 时必填，指向对应的 tool_call.id。</summary>
     public string? ToolCallId { get; init; }
 
+    /// <summary>
+    /// 这条消息附带的图片（内联 base64）。有图片时 <c>content</c> 序列化为**块数组**
+    /// （text 块 + image_url 块）；没有时与旧版完全一样是字符串。
+    /// </summary>
+    public IReadOnlyList<ChatImage>? Images { get; init; }
+
     // ---------- 工厂方法 ----------
 
     public static ChatMessage System(string content)
         => new() { Role = "system", Content = content };
 
-    public static ChatMessage User(string content)
-        => new() { Role = "user", Content = content };
+    public static ChatMessage User(string content, IReadOnlyList<ChatImage>? images = null)
+        => new()
+        {
+            Role = "user",
+            Content = content,
+            Images = images is { Count: > 0 } ? images : null,
+        };
 
     public static ChatMessage Assistant(
         string? content,
@@ -97,8 +127,17 @@ public sealed record ChatMessage
             ReasoningContent = reasoning,
         };
 
-    public static ChatMessage ToolResult(string toolCallId, string content)
-        => new() { Role = "tool", ToolCallId = toolCallId, Content = content };
+    public static ChatMessage ToolResult(
+        string toolCallId,
+        string content,
+        IReadOnlyList<ChatImage>? images = null)
+        => new()
+        {
+            Role = "tool",
+            ToolCallId = toolCallId,
+            Content = content,
+            Images = images is { Count: > 0 } ? images : null,
+        };
 
     // ---------- 序列化 ----------
 
@@ -125,7 +164,9 @@ public sealed record ChatMessage
 
         // 允许为 null：assistant 只调工具时不带文字。
         // 这里必须显式保留该键，不能被忽略。
-        dict["content"] = Content;
+        // ★ 有图片时 content 换成**块数组**（OpenAI 兼容格式：text 块 + image_url 块）；
+        //   没有图片时保持字符串 —— 老路径逐字不变。
+        dict["content"] = Images is { Count: > 0 } ? BuildContentBlocks(Content, Images) : Content;
 
         if (ToolCalls is { Count: > 0 })
         {
@@ -157,6 +198,42 @@ public sealed record ChatMessage
     }
 
     /// <summary>
+    /// 把「文本 + 图片」拼成 OpenAI 兼容的 content 块数组。
+    /// 形状： [{"type":"text","text":...}, {"type":"image_url","image_url":{"url":"data:...","detail":"auto"}}]
+    /// </summary>
+    private static List<Dictionary<string, object?>> BuildContentBlocks(
+        string? text,
+        IReadOnlyList<ChatImage> images)
+    {
+        var blocks = new List<Dictionary<string, object?>>(images.Count + 1);
+
+        if (!string.IsNullOrEmpty(text))
+        {
+            blocks.Add(new Dictionary<string, object?>
+            {
+                ["type"] = "text",
+                ["text"] = text,
+            });
+        }
+
+        foreach (var img in images)
+        {
+            blocks.Add(new Dictionary<string, object?>
+            {
+                ["type"] = "image_url",
+                ["image_url"] = new Dictionary<string, object?>
+                {
+                    ["url"] = img.DataUrl,
+                    // 官方可选 detail：low / high / original / auto（默认 auto）。
+                    ["detail"] = string.IsNullOrWhiteSpace(img.Detail) ? "auto" : img.Detail,
+                },
+            });
+        }
+
+        return blocks;
+    }
+
+    /// <summary>
     /// 消息序列化专用选项。
     /// 与 ToolJson.DefaultOptions 的关键差异：**不忽略 null**。
     /// </summary>
@@ -176,6 +253,10 @@ public sealed record ChatMessage
             foreach (var tc in ToolCalls)
                 len += tc.Name.Length + tc.Arguments.Length + 24;
         }
+
+        // 官方文档：每张图片最多换算 1024 token（大图会被缩到约 1300×1300 等价）。
+        if (Images is { Count: > 0 } imgs)
+            return Math.Max(1, (int)(len * 0.55)) + 8 + imgs.Count * 1024;
 
         // 中文约 1 字符 ≈ 0.6 token，英文约 0.25；取个折中偏保守的系数
         return Math.Max(1, (int)(len * 0.55)) + 8;

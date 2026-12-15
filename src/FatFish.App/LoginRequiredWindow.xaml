@@ -1,0 +1,46 @@
+<Window x:Class="FatFish.App.LoginRequiredWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="用量取数失败 · 需要重新登录"
+        Width="560" Height="250"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize" ShowInTaskbar="False"
+        FontFamily="Microsoft YaHei UI" FontSize="12"
+        Background="{DynamicResource Surface}">
+
+    <!--
+      为什么是一个独立小窗而不是状态栏一行红字：
+        登录态失效时，用户站在窗口前最需要知道三件事 ——「怎么了」「要你做什么」「做完点哪里」。
+        状态栏一行字放不下这些，而 MessageBox 只能放一个按钮，没法同时给「去登录」和「我登录好了」。
+      为什么不自动帮用户登录：
+        登录必须用户本人做。程序能做的是把他送到登录页，然后重新扫浏览器里那串 userToken。
+    -->
+
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="取数失败：登录态已失效"
+                   FontSize="14" FontWeight="SemiBold"
+                   Foreground="{DynamicResource Danger}" />
+
+        <TextBlock Grid.Row="1" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="20"
+                   Foreground="{DynamicResource FgPrimary}">
+            <Run Text="平台返回「登录态无效或已过期」（code 40002 / 40003），所以这次拉不到账单。" />
+            <LineBreak /><LineBreak />
+            <Run Text="请在弹出的浏览器里登录 platform.deepseek.com（已经自动打开；没开就点下面的按钮）。" />
+            <LineBreak />
+            <Run Text="登录好之后回来点「我已登录，重新取」，我会重新从浏览器读一次 token 再拉数。" />
+        </TextBlock>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Content="打开登录页" Padding="14,4" Margin="0,0,8,0" Click="OnOpenLogin" />
+            <Button Content="我已登录，重新取" Padding="14,4" Margin="0,0,8,0" Click="OnRetry"
+                    ToolTip="重新扫描浏览器里的 userToken → 验证 → 自动重试取数" />
+            <Button Content="取消" Padding="14,4" Click="OnCancel" IsCancel="True" />
+        </StackPanel>
+    </Grid>
+</Window>

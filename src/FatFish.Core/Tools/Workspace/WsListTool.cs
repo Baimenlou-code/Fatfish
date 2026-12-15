@@ -45,6 +45,9 @@ public sealed class WsListTool : ITool
 
     public bool HasSideEffects => false;
 
+    /// <summary>同批可并发执行（只读 + 线程安全 + 无顺序依赖）。</summary>
+    public bool ParallelSafe => true;
+
     public ValueTask<ToolResult> ExecuteAsync(ToolContext context, JsonElement args, CancellationToken ct)
     {
         var rel = args.GetString("path") ?? string.Empty;

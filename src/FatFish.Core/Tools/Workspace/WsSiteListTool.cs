@@ -24,6 +24,9 @@ public sealed class WsSiteListTool : ITool
 
     public bool HasSideEffects => false;
 
+    /// <summary>同批可并发执行：只读车间登记簿（WorkspaceSites.Reload / All 都走 lock(_gate)）。</summary>
+    public bool ParallelSafe => true;
+
     public ValueTask<ToolResult> ExecuteAsync(ToolContext context, JsonElement args, CancellationToken ct)
     {
         var sites = context.Sites;

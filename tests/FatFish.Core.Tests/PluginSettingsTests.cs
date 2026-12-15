@@ -280,9 +280,9 @@ public sealed class PluginSettingsTests
     // ---------------------------------------------------------------- 地址与解析
 
     [Theory]
-    [InlineData("https://onliqiu.com/v1", "https://onliqiu.com/v1/models")]
-    [InlineData("https://onliqiu.com/v1/", "https://onliqiu.com/v1/models")]
-    [InlineData("https://onliqiu.com/v1/images/generations", "https://onliqiu.com/v1/models")]
+    [InlineData("https://your-relay.example/v1", "https://your-relay.example/v1/models")]
+    [InlineData("https://your-relay.example/v1/", "https://your-relay.example/v1/models")]
+    [InlineData("https://your-relay.example/v1/images/generations", "https://your-relay.example/v1/models")]
     [InlineData("https://api.deepseek.com", "https://api.deepseek.com/models")]
     public void BuildUrl_NormalizesBase(string baseUrl, string expected)
     {

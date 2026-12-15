@@ -20,4 +20,9 @@
     <IsTrimmable>false</IsTrimmable>
   </PropertyGroup>
 
+  <!-- 测试可以看 internal（2026-12-15：测 DesktopNative.PngEncoder / TryResolveKey 这类纯函数） -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="FatFish.Core.Tests" />
+  </ItemGroup>
+
 </Project>

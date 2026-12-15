@@ -103,6 +103,16 @@ public partial class App : Application
                 new Action(() => RunApprovalSmoke(smokeApproval.Trim())),
                 DispatcherPriority.ApplicationIdle);
         }
+
+        // 用量账单窗口冒烟：FATFISH_SMOKE_USAGE=<png 路径> 时，等首屏取数完 → 渲成 PNG → 退出。
+        var smokeUsage = Environment.GetEnvironmentVariable("FATFISH_SMOKE_USAGE");
+
+        if (!string.IsNullOrWhiteSpace(smokeUsage))
+        {
+            Dispatcher.BeginInvoke(
+                new Action(() => RunUsageSmoke(smokeUsage.Trim())),
+                DispatcherPriority.ApplicationIdle);
+        }
     }
 
     /// <summary>
@@ -207,11 +217,16 @@ public partial class App : Application
     /// （没有控制台、也没被重定向）。文件是可靠的兜底 ——
     /// 少了它，失败时只能看到退出码 2，完全不知道该修哪儿。
     /// </remarks>
-    private static void WriteSmokeResult(string text)
+    /// <param name="text">结果正文。</param>
+    /// <param name="tag">
+    /// console 行首的标签。默认保持 <c>SMOKE_ENV_EDITOR</c>（历史行为，脚本可能在按它抓），
+    /// 其它冒烟自己传自己的 —— 否则用量冒烟的输出会顶着「配置编辑器」的前缀，排障时会误判是哪个冒烟在报。
+    /// </param>
+    private static void WriteSmokeResult(string text, string tag = "SMOKE_ENV_EDITOR")
     {
         try
         {
-            Console.WriteLine("SMOKE_ENV_EDITOR " + text);
+            Console.WriteLine(tag + " " + text);
         }
         catch (IOException)
         {

@@ -30,6 +30,23 @@ public sealed record ReviewRequest
 
     /// <summary>由主程序注入的可信上下文（工作台根、第几次送审、是否已一键放行）。</summary>
     public string ExtraNote { get; init; } = string.Empty;
+
+    // ------------------------------------------------------------------
+    // 「报送上次审批人」（2026-12-15）：只有执行者显式调了 ws_verify_resubmit 才有值。
+    // ------------------------------------------------------------------
+
+    /// <summary>上一次送审时实际发给审查员的提示词**全文**（回放给同一位审查员看）。</summary>
+    public string PriorSubmission { get; init; } = string.Empty;
+
+    /// <summary>审查员自己上一次的裁决与要求（<see cref="VerifyOutcome.ToFeedback"/> 文本）。</summary>
+    public string PriorVerdict { get; init; } = string.Empty;
+
+    /// <summary>执行者这次写给审查员的说明（改了哪里、怎么回应上次的要求）。</summary>
+    public string ResubmitNote { get; init; } = string.Empty;
+
+    /// <summary>是否是一次「报送上次审批人」的重新送审（三段有任意一段非空即视为是）。</summary>
+    public bool IsResubmit =>
+        PriorSubmission.Length > 0 || PriorVerdict.Length > 0 || ResubmitNote.Length > 0;
 }
 
 /// <summary>
@@ -130,26 +147,8 @@ public static class VerifierPrompts
         "若送审材料标明这是同一动作的第 2 次及以后送审，说明执行者已按你的上一条要求改过：" +
         "上次要求已满足就通过；**不要另提无关的新要求**；" +
         "确实仍有问题，只重复或细化原来那一条，不要每次换一套说法。\n\n" +
-        "【本项目事实（长期有效，不必每次重新质询）】\n" +
-        "· 插件 = 一个目录：`plugin.json` 声明工具；`plugin_kit.py` 是**每个插件各一份副本**（刻意不跨目录 import），" +
-        "`KIT_VERSION` 变大表示各插件应同步升级。源仓库 `Fatfish-Plugins/` 与部署目录 `plugins/` 必须逐文件一致，" +
-        "有意差异须登记在 `Fatfish-Plugins/.ruler/deploy_allow.json` —— 未登记的差异才是问题。\n" +
-        "· 插件 stdout 只输出一行 JSON。宿主启动 python 插件时已设 `PYTHONIOENCODING=utf-8`（PluginRunner），" +
-        "因此「GBK 编不出字符导致 print 抛错」只会在裸 cmd 手工运行脚本时出现；plugin_kit v2 已在模块级做" +
-        "`sys.stdout.reconfigure(errors=\"replace\")` 兜底。这类加固属于合理修复，不必再要求证明宿主如何解码。\n" +
-        "· 备份是自动的：ws_write / ws_append / ws_replace / ws_delete 在改写或删除已有文件前会复制到 `_backup/`" +
-        "（根级）或 `_backup/tree/<原路径>`，每文件留最近 5 份；构建/依赖产物目录与 >4MB 文件跳过，" +
-        "结果里的 `backup_skipped` 会写明原因。**已自动备份的动作不要再要求手动备份**，" +
-        "除非 backup_skipped 的理由确实意味着不可逆风险。\n" +
-        "· 只读探针无副作用：ws_read / ws_list / ws_search / 只读的 curl -I / `python -c` 只打印信息，" +
-        "都属可逆小动作，不要为难。\n" +
-        "· 本机是 Windows，cmd 默认代码页 936；ws_run_python 用的是工作台 venv 内的 python，不是系统 python。\n" +
-        "· 同一轮里的多个动作会被合成一批送审，所以「一批里含 3 个文件的新增」是正常形态，" +
-        "不构成「擅自扩大范围」。\n\n" +
         "【输出格式】最简短的中文；不要 JSON，不要 markdown 代码块；整段不超过 5 行。\n" +
         "第一行只写裁决：通过 / 补充 / 变更（省 token 时：通过可只写 y，变更为 n）。\n" +
-        "**裁决词必须是输出的第一个字符**：不要「好的」「收到」「分析如下」这类前缀，不要编号或项目符号，" +
-        "不要先写推理过程。解析失败会被兜底成「补充」，等于把整批动作一起打回。\n" +
         "其后按需追加（可省略、可重复，只写必要的）：\n" +
         "理由：一句话说明为何这样裁。\n" +
         "要求：要执行者补充或修改的**具体、可执行**条目（通过时省略）。\n" +
@@ -350,6 +349,22 @@ public static class VerifierPrompts
             (9, actionBlock),
 
             (9, factsBlock),
+
+            // ---- 「报送上次审批人」：上次送审全文 + 审查员自己的反馈 + 本次改动说明 ----
+            (8, request.IsResubmit
+                ? "【上一次送审材料（同一位审查员上次看到的内容，全文回放）】\n" +
+                  "（这是你上次复核同一批动作时收到的送审材料。本次是执行者主动选择「报送上次审批人」——" +
+                  "请先核对你在上次裁决里提出的要求是否已被满足，不要另提无关的新要求。）\n" +
+                  Clip(request.PriorSubmission, options.PromptMaxChars / 2)
+                : string.Empty),
+
+            (9, request.PriorVerdict.Trim().Length > 0
+                ? "【你（审查员）上一次的裁决与要求（回放）】\n" + Clip(request.PriorVerdict, 8000)
+                : string.Empty),
+
+            (8, request.ResubmitNote.Trim().Length > 0
+                ? "【执行者本次改了什么（执行者自述，仅供参考）】\n" + Clip(request.ResubmitNote, 2000)
+                : string.Empty),
 
             (8, request.ExtraNote.Trim().Length > 0
                 ? "【送审上下文（由主程序注入，可信）】\n" + Clip(request.ExtraNote, 800)

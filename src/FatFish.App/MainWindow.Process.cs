@@ -45,6 +45,13 @@ public partial class MainWindow
     private const int ProcessBufferKeep = 120_000;
     private const int ProcessFlushMs = 80;
 
+    // ★ 2026-12-15：界面上只渲染缓冲区的「尾巴」。
+    //   实测（UIA 探针 + 112k 字的 TextBlock）：每 80ms 一次 _processText.Text = 全文，
+    //   一次布局要 130~170ms —— UI 线程被完全占满，期间点侧栏按钮要排队近 1 秒才响应。
+    //   文本越长越贵（线性）。只显示最近这么多字后，一次刷新 ~10-20ms，UI 线程留得住。
+    //   缓冲区本身仍是 200k（裁剪策略不变），只是不再把全文塞进一个 TextBlock 排版。
+    internal const int ProcessViewLimit = 12_000;
+
     private ColumnDefinition? _processSplitterColumn;
     private ColumnDefinition? _processColumn;
     private Border? _processPane;
@@ -366,8 +373,29 @@ public partial class MainWindow
             return;
 
         _processDirty = false;
-        _processText.Text = _processBuffer.ToString();
+        _processText.Text = BuildProcessView();
         FollowProcess();
+    }
+
+    /// <summary>
+    /// 取要交给 TextBlock 排版的文字：缓冲区不超过上限时原样返回；
+    /// 超过时只取最后 <see cref="ProcessViewLimit"/> 个字（前缀一行折叠提示）。
+    /// 缓冲区本身不动，裁剪仍由 <see cref="TrimProcessBuffer"/> 负责。
+    /// </summary>
+    private string BuildProcessView()
+    {
+        int len = _processBuffer.Length;
+        if (len <= ProcessViewLimit)
+            return _processBuffer.ToString();
+
+        int start = len - ProcessViewLimit;
+
+        // 切口落在代理对中间时跳过低半区，免得渲染出一个替换符
+        if (char.IsLowSurrogate(_processBuffer[start]))
+            start++;
+
+        return "…（较早内容已折叠，只显示最近 " + ProcessViewLimit + " 字）" + Environment.NewLine
+             + _processBuffer.ToString(start, len - start);
     }
 
     private void ClearProcessPane()

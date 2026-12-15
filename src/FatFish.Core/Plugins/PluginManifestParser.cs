@@ -597,6 +597,20 @@ public static class PluginManifestParser
         // ---- readOnly / risk ----
         bool? declaredReadOnly = null;
 
+        // ★ 并联化二期（2026-12-15）：parallelSafe 是可选的「同批可并发」声明。
+        //   与 readOnly 不同，它不改风险档、不参与审批，只影响 AgentLoop 的调度：
+        //   同一批里多个 parallelSafe 的只读工具同时执行。
+        //   只对「最终确实只读」的工具生效（见下方 finalReadOnly），其余一律忽略并告警。
+        var declaredParallelSafe = false;
+
+        if (el.TryGetProperty("parallelSafe", out var parallelEl))
+        {
+            if (parallelEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                declaredParallelSafe = parallelEl.GetBoolean();
+            else
+                Warn("parallelSafe 必须是 true / false，已忽略");
+        }
+
         if (el.TryGetProperty("readOnly", out var roEl))
         {
             if (roEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -643,6 +657,9 @@ public static class PluginManifestParser
         //   「作者主动加严」反而换来「跳过 AI 核验」，正好反向。
         var finalReadOnly = readOnly && effective == PluginRiskTier.Low;
 
+        if (declaredParallelSafe && !finalReadOnly)
+            Warn("parallelSafe 不起作用：只有只读工具才能声明并行安全（当前执行面 / 风险档不满足）");
+
         return new PluginToolSpec
         {
             Name = name,
@@ -653,6 +670,7 @@ public static class PluginManifestParser
             RequiredParameters = required,
             EnvironmentNames = envNames,
             IsReadOnly = finalReadOnly,
+            ParallelSafe = finalReadOnly && declaredParallelSafe,
             DeclaredRisk = declaredRisk,
             EffectiveRisk = effective,
         };

@@ -61,7 +61,7 @@ public static class ModelCatalog
     /// 按 key 库里的顺序逐把尝试，第一把能通就用它。
     /// </summary>
     /// <param name="keys">key 库（<see cref="PluginKeySet"/>）；为空时直接返回失败。</param>
-    /// <param name="baseUrl">接口地址，例如 <c>https://onliqiu.com/v1</c>。</param>
+    /// <param name="baseUrl">接口地址，例如 <c>https://your-relay.example/v1</c>。</param>
     /// <param name="modelsPath">模型列表路径，默认 <c>/models</c>。</param>
     public static async Task<ModelCatalogResult> FetchAsync(
         PluginKeySet keys,
@@ -176,7 +176,7 @@ public static class ModelCatalog
 
     /// <summary>
     /// 从响应体里抽模型 id。兼容三种形状：
-    /// <c>{"data":[{"id":"..."}]}</c>（OpenAI / onliqiu）、
+    /// <c>{"data":[{"id":"..."}]}</c>（OpenAI 兼容 / 中转）、
     /// <c>{"models":[...]}</c>、以及 <c>[...]</c>（裸数组）。
     /// </summary>
     public static List<string> ParseModels(string json)

@@ -103,6 +103,9 @@ public sealed class WsReadTool : ITool
 
     public bool HasSideEffects => false;
 
+    /// <summary>同批可并发执行（只读 + 线程安全 + 无顺序依赖）。</summary>
+    public bool ParallelSafe => true;
+
     public async ValueTask<ToolResult> ExecuteAsync(ToolContext context, JsonElement args, CancellationToken ct)
     {
         if (!args.TryGetRequired("path", out var rel, out var err))

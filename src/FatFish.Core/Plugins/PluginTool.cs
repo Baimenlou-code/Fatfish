@@ -47,6 +47,9 @@ public sealed class PluginTool : ITool
 
     public bool HasSideEffects => _spec.HasSideEffects;
 
+    /// <summary>清单里声明了 parallelSafe 且工具确实只读（见 PluginManifestParser）。</summary>
+    public bool ParallelSafe => _spec.ParallelSafe;
+
     public string PluginId => _manifest.Id;
 
     public PluginRiskTier Risk => _spec.EffectiveRisk;

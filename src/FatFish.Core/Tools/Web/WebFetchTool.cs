@@ -43,6 +43,9 @@ public sealed class WebFetchTool : ITool
 
     public bool HasSideEffects => false;
 
+    /// <summary>同批可并发执行：只读 + 线程安全（与 web_search 同一套 NetService）。</summary>
+    public bool ParallelSafe => true;
+
     public async ValueTask<ToolResult> ExecuteAsync(
         ToolContext context, JsonElement args, CancellationToken ct)
     {

@@ -406,6 +406,12 @@ public sealed class DeepSeekClient : IDisposable
             ["max_tokens"] = _options.MaxTokens,
         };
 
+        // 思考强度（DeepSeek V4.1-Flash-1214 起支持 none/low/high/max）。
+        // 未配置就不发这个字段：服务端默认 high（思考开启），与旧行为一致。
+        // 官方文档：省略 thinking 时由 reasoning_effort 决定开关，none 即关闭思考。
+        if (!string.IsNullOrEmpty(_options.ReasoningEffort))
+            body["reasoning_effort"] = _options.ReasoningEffort;
+
         if (tools is { ValueKind: JsonValueKind.Array } t && t.GetArrayLength() > 0)
         {
             // 深拷贝一份：JsonElement 不能直接塞进 JsonNode

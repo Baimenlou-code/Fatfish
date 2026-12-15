@@ -39,6 +39,7 @@ public class LlmOptionsTests : IDisposable
         "FATFISH_MAX_TOKENS", "MAX_REPLY_TOKENS", "DEEPSEEK_MAX_TOKENS",
         "FATFISH_TEMPERATURE", "DEEPSEEK_TEMPERATURE",
         "FATFISH_TIMEOUT", "DEEPSEEK_TIMEOUT",
+        "FATFISH_REASONING_EFFORT", "DEEPSEEK_REASONING_EFFORT",
     ];
 
     private readonly Dictionary<string, string?> _saved = new(StringComparer.Ordinal);
@@ -184,5 +185,58 @@ public class LlmOptionsTests : IDisposable
         Assert.DoesNotContain("sk-abcdefghijklmnop", text);
         Assert.Contains("mnop", text);              // 尾 4 位留着，用于区分是哪个 key
         Assert.Contains("FATFISH_API_KEY", text);   // 来源必须写明
+    }
+
+    // ==================================================================
+    // 思考强度 reasoning_effort（DeepSeek-V4.1-Flash-1214）
+    // ==================================================================
+
+    [Fact]
+    public void ReasoningEffort_Unset_IsNull()
+    {
+        Environment.SetEnvironmentVariable("FATFISH_API_KEY", "sk-test");
+
+        Assert.Null(LlmOptions.FromEnvironment().ReasoningEffort);
+    }
+
+    /// <summary>
+    /// 官方取值 none / low / high / max；别名按官方映射归一。
+    /// 认不出来的值必须退成 null（不发字段），而不是原样发出去让请求 400。
+    /// </summary>
+    [Theory]
+    [InlineData("low", "low")]
+    [InlineData("HIGH", "high")]
+    [InlineData(" max ", "max")]
+    [InlineData("none", "none")]
+    [InlineData("minimal", "low")]
+    [InlineData("medium", "high")]
+    [InlineData("xhigh", "high")]
+    [InlineData("ultra", "max")]
+    [InlineData("garbage", null)]
+    public void ReasoningEffort_Normalized(string raw, string? expect)
+    {
+        Environment.SetEnvironmentVariable("FATFISH_API_KEY", "sk-test");
+        Environment.SetEnvironmentVariable("FATFISH_REASONING_EFFORT", raw);
+
+        Assert.Equal(expect, LlmOptions.FromEnvironment().ReasoningEffort);
+    }
+
+    [Fact]
+    public void DeepseekReasoningEffort_IsHonoredAsFallback()
+    {
+        Environment.SetEnvironmentVariable("FATFISH_API_KEY", "sk-test");
+        Environment.SetEnvironmentVariable("DEEPSEEK_REASONING_EFFORT", "low");
+
+        Assert.Equal("low", LlmOptions.FromEnvironment().ReasoningEffort);
+    }
+
+    [Fact]
+    public void FatfishReasoningEffort_BeatsDeepseekOne()
+    {
+        Environment.SetEnvironmentVariable("FATFISH_API_KEY", "sk-test");
+        Environment.SetEnvironmentVariable("FATFISH_REASONING_EFFORT", "max");
+        Environment.SetEnvironmentVariable("DEEPSEEK_REASONING_EFFORT", "low");
+
+        Assert.Equal("max", LlmOptions.FromEnvironment().ReasoningEffort);
     }
 }

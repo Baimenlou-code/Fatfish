@@ -30,6 +30,9 @@ public sealed class WsPluginListTool : ITool
 
     public bool HasSideEffects => false;
 
+    /// <summary>同批可并发执行：只读 PluginHost 的不可变快照（volatile State；刷新走 lock）。</summary>
+    public bool ParallelSafe => true;
+
     public ValueTask<ToolResult> ExecuteAsync(
         ToolContext context, JsonElement args, CancellationToken ct)
     {

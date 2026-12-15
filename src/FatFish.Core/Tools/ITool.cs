@@ -26,6 +26,12 @@ public sealed record ToolResult
     /// <summary>是否需要在结果中附加提示（例如「已备份到 _backup/」）。</summary>
     public string? Notice { get; init; }
 
+    /// <summary>
+    /// 随结果一起回传给模型的图片（原生视觉，2026-12-15）。
+    /// 目前只有 ws_view_image 会填；AgentLoop 会把它们挂到该 tool 消息的 content 块数组里。
+    /// </summary>
+    public IReadOnlyList<FatFish.Core.Llm.ChatImage>? Images { get; init; }
+
     public static ToolResult Success(JsonElement? data = null, string? notice = null)
         => new() { Ok = true, Data = data, Notice = notice };
 
@@ -67,6 +73,17 @@ public interface ITool
 
     /// <summary>是否涉及副作用（写盘、执行命令等）。</summary>
     bool HasSideEffects { get; }
+
+    /// <summary>
+    /// 声明「同一批里可以和其他 ParallelSafe 工具**同时**执行」（2026-12-15，工具并发执行）。
+    /// 默认 false —— 没声明的一律串行（保守）。
+    /// 只有确定「只读 + 无副作用 + 不依赖执行顺序 + 自身线程安全」的工具才该覆写为 true
+    /// （如 ws_read / ws_list / ws_search / ws_where / ws_view_image / web_search / web_fetch /
+    /// net_balance / ws_bg_list / ws_bg_tail / ws_plugin_list / ws_plugin_info / ws_site_list / cua_windows；
+    /// 插件工具须在清单里显式写 parallelSafe: true 且为只读）。
+    /// ★ 写 / 执行 / 删除、以及「同一资源上会互相影响」的工具一律不要覆写 —— 串行是默认，也是边界。
+    /// </summary>
+    bool ParallelSafe => false;
 
     /// <summary>执行。</summary>
     ValueTask<ToolResult> ExecuteAsync(ToolContext context, JsonElement args, CancellationToken ct);
@@ -188,7 +205,8 @@ public sealed record ApprovalRequest(
     IReadOnlyDictionary<string, JsonElement> Args,
     string Reason,
     bool AllowsOneKey,
-    ApprovalKind Kind = ApprovalKind.None);
+    ApprovalKind Kind = ApprovalKind.None,
+    string? ReviewerOpinion = null);
 
 /// <summary>
 /// 后台任务管理接口（具体实现见 <c>Tools/BackgroundJobManager.cs</c>）。
