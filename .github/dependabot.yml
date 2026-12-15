@@ -10,8 +10,8 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps"
-    labels:
-      - dependencies
+    # 仓库里没有 dependencies 这个 label：声明了它，Dependabot 每开一个 PR 就多发
+    # 一条「labels could not be found」告警评论。已去掉；等哪天在 GitHub 上建了标签再开回来。
     ignore:
       # ★ xunit.runner.visualstudio 4.x 只面向 xunit.v3；本项目刻意停在 xunit v2
       #   （见 FatFish.Core.Tests.csproj 里的说明）。让它自动升级会把 987 条用例
@@ -31,5 +31,3 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "ci"
-    labels:
-      - dependencies
