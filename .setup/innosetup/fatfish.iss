@@ -1,4 +1,4 @@
-﻿; ============================================================================
+; ============================================================================
 ;  FatFish — Inno Setup script
 ;
 ;  Build:
@@ -29,7 +29,7 @@
 #define AppExe "FatFish.exe"
 
 #ifndef AppVersion
-  #define AppVersion "2.1.1"
+  #define AppVersion "2.2.1"
 #endif
 
 #ifndef PayloadDir

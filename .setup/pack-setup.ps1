@@ -29,7 +29,7 @@
   Keep this file pure ASCII (see README "Why ASCII-only .cmd").
 #>
 param(
-    [string]$Version  = '2.1.1',
+    [string]$Version  = '2.2.1',
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [switch]$SkipZip
 )
